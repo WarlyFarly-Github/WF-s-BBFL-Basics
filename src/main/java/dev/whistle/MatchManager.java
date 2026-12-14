@@ -2753,13 +2753,16 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
 
         Match match = matchByPlayer.get(player.getUniqueId());
         if (match == null) return;
-        if (player.getUniqueId().equals(match.host)) {
+        boolean wasHost = player.getUniqueId().equals(match.host);
+        Player newHost = wasHost ? pickNewHost(match, player.getUniqueId()) : null;
+        if (wasHost && newHost == null) {
             endMatch(match, player.getName() + " (the host) left, so the match was ended.");
         } else {
+            if (wasHost) handOverHost(match, player, newHost);
             // Someone who was on the pitch in a match with referees: play pauses until the referees sub someone on.
             Team playing = match.teamSet(Team.RED).contains(player.getUniqueId()) ? Team.RED
                     : match.teamSet(Team.BLUE).contains(player.getUniqueId()) ? Team.BLUE : null;
-            boolean pauseForThem = playing != null && match.started && !match.referees.isEmpty();
+            boolean pauseForThem = !wasHost && playing != null && match.started && !match.referees.isEmpty(); // a host leaving never pauses play
             Location spot = player.getLocation().clone();
 
             removeMember(match, player);
@@ -2768,6 +2771,38 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
             if (pauseForThem) playerDisconnected(match, playing, player.getName(), spot);
             endQuickMatchIfEmpty(match);
         }
+    }
+
+    /**
+     * Who takes over when the host disconnects or is kicked: a random online referee, or if there is no referee a
+     * random online player on a team. Null if nobody is left to host.
+     */
+    private Player pickNewHost(Match match, UUID leaving) {
+        List<Player> candidates = new ArrayList<>();
+        for (UUID id : match.referees) {
+            Player p = Bukkit.getPlayer(id);
+            if (p != null && !id.equals(leaving)) candidates.add(p);
+        }
+        if (candidates.isEmpty()) {
+            for (Player p : match.onlineMembers()) {
+                if (!p.getUniqueId().equals(leaving)) candidates.add(p);
+            }
+        }
+        if (candidates.isEmpty()) return null;
+        return candidates.get(java.util.concurrent.ThreadLocalRandom.current().nextInt(candidates.size()));
+    }
+
+    /** Makes someone else the host of this match because the old host left. */
+    private void handOverHost(Match match, Player oldHost, Player newHost) {
+        invites.values().removeIf(invite -> invite.host().equals(oldHost.getUniqueId())); // the old host's pending invites
+        match.host = newHost.getUniqueId();
+        match.broadcast(Component.text(oldHost.getName() + " (the host) left. ", NamedTextColor.YELLOW)
+                .append(Component.text(newHost.getName(), NamedTextColor.GOLD, TextDecoration.BOLD))
+                .append(Component.text(" is the new host.", NamedTextColor.YELLOW)));
+        newHost.sendMessage(Component.text("You are now the host of this match. "
+                + (match.started ? "Use /match end to end it, or /match leave to leave."
+                : "Finish setting it up with /match, then start it."), NamedTextColor.GREEN));
+        if (!match.started) later(() -> { if (newHost.isOnline() && menuMatch(newHost) == match) openMainMenu(newHost); });
     }
 
     // ------------------------------------------------------------------ yellow and red cards

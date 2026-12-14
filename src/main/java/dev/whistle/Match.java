@@ -43,7 +43,7 @@ final class Match {
 
     enum CountdownType { START, HALF_TIME, GOAL, GOLDEN_GOAL }
 
-    final UUID host; // null for quickmatches, which have no host
+    UUID host; // null for quickmatches, which have no host; passes to someone else if the host disconnects
     boolean quick;   // quickmatch: one period, no half time
     boolean roulette; // Roulette: a quickmatch where everyone gets a random power every 30 seconds
     boolean duel;    // a duel: a 5 minute 1v1 quickmatch with no red and blue teams (players are shown by name)
