@@ -17,6 +17,13 @@ final class ColorCoverStadium {
     static final int MAX_BOX_AREA = 62_500; // 250 x 250
 
     final String name;
+
+    /** Review state: only approved stadiums are picked for games; see {@link Review}. */
+    final Review review = new Review();
+
+    boolean isApproved() {
+        return review.status == Stadium.Approval.APPROVED;
+    }
     Location redSpawn;
     Location blueSpawn;
     final List<Location> bounds = new ArrayList<>();

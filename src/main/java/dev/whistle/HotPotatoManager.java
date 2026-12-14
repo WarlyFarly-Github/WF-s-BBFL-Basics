@@ -166,6 +166,27 @@ final class HotPotatoManager implements Listener {
      * /challenge bypass) one player can play alone (on the red team) to practise. Returns a problem or null.
      */
     String start(List<Player> players, boolean bypass) {
+        return start(players, bypass, null);
+    }
+
+    /**
+     * /testmatch hotpotato <stadium>: the player tries one stadium on their own, whether or not it is approved yet.
+     * Returns a problem, or null once the game has started.
+     */
+    String test(Player player, String stadiumName) {
+        HotPotatoStadium stadium = stadiums.get(stadiumName);
+        if (stadium == null || !stadiums.canTest(player, stadium)) return "No Hot Potato stadium of yours called " + stadiumName + ".";
+        if (!stadium.isComplete()) return stadium.name + " isn't finished yet. Still missing: " + String.join(", ", stadium.missingParts()) + ".";
+        return start(List.of(player), true, stadium);
+    }
+
+    /** The finished stadiums this player may try with /testmatch (their own, or any for a reviewer). */
+    List<String> testableNames(Player player) {
+        return stadiums.all().stream().filter(s -> s.isComplete() && stadiums.canTest(player, s)).map(s -> s.name).toList();
+    }
+
+    /** Starts Hot Potato, optionally forced onto one stadium (a test game: it plays even if the stadium isn't approved yet). */
+    private String start(List<Player> players, boolean bypass, HotPotatoStadium forced) {
         List<Player> ready = new ArrayList<>(players.stream()
                 .filter(p -> p.isOnline() && !matches.isInMatch(p.getUniqueId()) && !matches.isWatching(p.getUniqueId()))
                 .toList());
@@ -181,8 +202,9 @@ final class HotPotatoManager implements Listener {
         List<HotPotatoStadium> free = new ArrayList<>();
         List<Boolean> swapped = new ArrayList<>(); // whether the bigger team has to be blue to fit this arena
         boolean anyFinished = false;
-        for (HotPotatoStadium stadium : stadiums.all()) {
+        for (HotPotatoStadium stadium : forced != null ? List.of(forced) : stadiums.all()) {
             if (!stadium.isComplete()) continue;
+            if (forced == null && !stadium.isApproved()) continue; // only approved stadiums are picked for real games
             anyFinished = true;
             if (inUse(stadium)) continue;
             int red = stadium.capacity(Match.Team.RED);

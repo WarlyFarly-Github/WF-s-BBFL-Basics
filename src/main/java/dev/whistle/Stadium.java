@@ -37,6 +37,33 @@ final class Stadium {
      */
     boolean confirmed;
 
+    /**
+     * Where the stadium is in the review process. Only APPROVED stadiums can be used in games by other players;
+     * the owner (and invited editors) can still test any finished stadium with /testmatch create.
+     */
+    enum Approval {
+        DRAFT("draft (not submitted)"),
+        PENDING("waiting for review"),
+        APPROVED("approved"),
+        REJECTED("rejected (needs changes)");
+
+        final String label;
+
+        Approval(String label) {
+            this.label = label;
+        }
+    }
+
+    Approval approval = Approval.DRAFT;
+
+    /** UUID of whoever approved or rejected it last, and the reviewer's note (shown to the owner when rejected). */
+    UUID reviewedBy;
+    String reviewerName;
+    String reviewNote;
+
+    /** The owner hasn't been told about the last review yet (they were offline): they are told when they next join. */
+    boolean resultUnseen;
+
     /** The block shown for this stadium in the stadium chest menu; null means the default player head. */
     Material block;
 
@@ -93,6 +120,15 @@ final class Stadium {
 
     boolean isComplete() {
         return missingParts().isEmpty();
+    }
+
+    boolean isApproved() {
+        return approval == Approval.APPROVED;
+    }
+
+    /** Finished AND approved by a reviewer: the only stadiums that quickmatches, duels, training and /match offer. */
+    boolean isUsable() {
+        return isApproved() && isComplete();
     }
 
     boolean hasStands() {

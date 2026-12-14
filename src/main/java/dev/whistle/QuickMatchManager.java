@@ -162,6 +162,10 @@ final class QuickMatchManager implements CommandExecutor, TabCompleter, Listener
             error(player, stadium.name + " isn't finished, so it can't be used for matches yet.");
             return true;
         }
+        if (!stadium.isApproved()) {
+            error(player, stadium.name + " hasn't been approved by a reviewer yet, so it can't be used for matches.");
+            return true;
+        }
 
         int minutes = DEFAULT_MINUTES;
         if (args.length == 2) {
@@ -188,7 +192,7 @@ final class QuickMatchManager implements CommandExecutor, TabCompleter, Listener
                     .filter(n -> n.toLowerCase().startsWith(prefix))
                     .filter(n -> {
                         Stadium s = stadiums.get(n);
-                        return s != null && s.isComplete();
+                        return s != null && s.isUsable();
                     })
                     .toList();
         }
@@ -283,7 +287,7 @@ final class QuickMatchManager implements CommandExecutor, TabCompleter, Listener
         List<Stadium> available = new ArrayList<>();
         for (String name : stadiums.names()) {
             Stadium stadium = stadiums.get(name);
-            if (stadium != null && stadium.isComplete()) available.add(stadium);
+            if (stadium != null && stadium.isUsable()) available.add(stadium);
         }
         int pages = Math.max(1, (available.size() + PAGE_SIZE - 1) / PAGE_SIZE);
         page = Math.max(1, Math.min(page, pages));
@@ -332,7 +336,7 @@ final class QuickMatchManager implements CommandExecutor, TabCompleter, Listener
         for (Option option : options) {
             if (slot >= PAGE_SIZE) break;
             Stadium stadium = stadiums.get(option.stadiumKey());
-            if (stadium == null) continue;
+            if (stadium == null || !stadium.isUsable()) continue;
             List<Component> lore = new ArrayList<>();
             lore.add(plain(option.minutes() + (option.minutes() == 1 ? " minute" : " minutes"), NamedTextColor.GRAY));
             Lobby lobby = lobbies.get(option);
@@ -418,7 +422,7 @@ final class QuickMatchManager implements CommandExecutor, TabCompleter, Listener
                     int minutes = Integer.parseInt(parts[2]);
                     later(() -> {
                         player.closeInventory();
-                        if (stadium == null || !stadium.isComplete()) error(player, "That stadium isn't available any more.");
+                        if (stadium == null || !stadium.isUsable()) error(player, "That stadium isn't available any more.");
                         else vote(player, stadium, minutes);
                     });
                 }
@@ -606,7 +610,7 @@ final class QuickMatchManager implements CommandExecutor, TabCompleter, Listener
             players.forEach(p -> origins.remove(p.getUniqueId()));
         } else {
             Component cancelled = Component.text("The quickmatch on " + lobby.stadium.name
-                    + " was cancelled: not enough players or the stadium is no longer free.", NamedTextColor.RED);
+                    + " was cancelled: not enough players or the stadium is no longer available.", NamedTextColor.RED);
             players.forEach(p -> p.sendMessage(cancelled));
             lobby.players.forEach(this::sendBack);
         }

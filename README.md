@@ -21,7 +21,8 @@ A Minecraft plugin by **WarlyFarly** providing basic utilities and a football ma
 |---|---|
 | `/whistle` | Obtain the whistle |
 | `/match` | Open the match menu |
-| `/match create` | Create a match |
+| `/match create` | Create a match (you choose Red, Blue or referee first) |
+| `/match role <red/blue/referee>` | Choose what you are in your own match, before kick-off |
 | `/match start` | Start a match |
 | `/match stadium <name>` | Select a stadium |
 | `/match goal` | Manually award a goal |

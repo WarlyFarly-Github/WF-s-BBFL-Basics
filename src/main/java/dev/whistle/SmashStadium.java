@@ -24,6 +24,13 @@ final class SmashStadium {
     }
 
     final String name;
+
+    /** Review state: only approved stadiums are picked for games; see {@link Review}. */
+    final Review review = new Review();
+
+    boolean isApproved() {
+        return review.status == Stadium.Approval.APPROVED;
+    }
     final List<Location> bounds = new ArrayList<>();
     Location wall1;
     Location wall2;

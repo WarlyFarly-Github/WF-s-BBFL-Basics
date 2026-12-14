@@ -28,19 +28,22 @@ import java.util.UUID;
 final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
 
     private static final List<String> SUBCOMMANDS =
-            List.of("create", "delete", "list", "info", "setspawn", "bounds", "edit", "confirm");
+            List.of("create", "delete", "list", "info", "setspawn", "bounds", "edit", "confirm", "submit", "approve", "reject", "pending");
     private static final List<String> BOUNDS_ACTIONS = List.of("addpoint", "removepoint", "setpoint", "clear");
     private static final List<String> TEAMS = List.of("red", "blue");
     private static final double VIEW_DISTANCE = 64;
 
     private final JavaPlugin plugin;
     private final File file;
+    private final ArenaReview reviews;
+    private static final List<String> REVIEW_SUBCOMMANDS = List.of("approve", "reject", "pending", "info", "list");
     private final Map<String, ColorCoverStadium> stadiums = new LinkedHashMap<>();
     private final Map<UUID, String> lastEdited = new HashMap<>();
 
     ColorCoverStadiums(JavaPlugin plugin) {
         this.plugin = plugin;
         this.file = new File(plugin.getDataFolder(), "colorcoverstadiums.yml");
+        this.reviews = new ArenaReview(plugin, "Color Cover", "ccstadium");
         load();
         Bukkit.getScheduler().runTaskTimer(plugin, this::showParticles, 20L, 10L);
     }
@@ -61,12 +64,13 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
             sender.sendMessage(Component.text("Only players can use this command.", NamedTextColor.RED));
             return true;
         }
-        if (!player.hasPermission("wfsbbfl.ccstadium")) {
+        boolean reviewing = args.length > 0 && ArenaReview.isReviewer(player) && REVIEW_SUBCOMMANDS.contains(args[0].toLowerCase());
+        if (!player.hasPermission("wfsbbfl.ccstadium") && !reviewing) {
             error(player, "Only operators can use /ccstadium.");
             return true;
         }
         if (args.length == 0 || !SUBCOMMANDS.contains(args[0].toLowerCase())) {
-            error(player, "Usage: /ccstadium <create|delete|list|info|setspawn|bounds|edit|confirm> ...");
+            error(player, "Usage: /ccstadium <create|delete|list|info|setspawn|bounds|edit|confirm|submit|approve|reject|pending> ...");
             return true;
         }
         switch (args[0].toLowerCase()) {
@@ -78,6 +82,10 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
             case "bounds" -> bounds(player, args);
             case "edit" -> edit(player, args);
             case "confirm" -> confirm(player, args);
+            case "submit" -> submit(player, args);
+            case "approve" -> approve(player, args);
+            case "reject" -> reject(player, args);
+            case "pending" -> pending(player);
             default -> { }
         }
         return true;
@@ -98,6 +106,7 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
         }
         ColorCoverStadium stadium = new ColorCoverStadium(args[1]);
         stadiums.put(args[1].toLowerCase(), stadium);
+        stadium.review.owner = player.getUniqueId();
         startEditing(player, stadium);
         save();
         player.sendMessage(Component.text("Created Color Cover stadium " + stadium.name + ". Stand on the floor at each corner "
@@ -123,7 +132,7 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
         }
         player.sendMessage(Component.text("Color Cover stadiums:", NamedTextColor.GOLD));
         for (ColorCoverStadium stadium : stadiums.values()) {
-            player.sendMessage(Component.text(" - " + stadium.name + (stadium.isComplete() ? "" : " (unfinished)"),
+            player.sendMessage(Component.text(" - " + stadium.name + (stadium.isComplete() ? "" : " (unfinished)") + (stadium.isApproved() ? "" : " [" + stadium.review.status.label + "]"),
                     stadium.isComplete() ? NamedTextColor.GREEN : NamedTextColor.RED));
         }
     }
@@ -132,6 +141,11 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
         ColorCoverStadium stadium = named(player, args, "info");
         if (stadium == null) return;
         player.sendMessage(Component.text("Color Cover stadium " + stadium.name, NamedTextColor.GOLD));
+        line(player, "Review", stadium.review.status.label
+                + (stadium.review.reviewerName != null && stadium.isApproved() ? " by " + stadium.review.reviewerName : ""));
+        if (stadium.review.status == Stadium.Approval.REJECTED && stadium.review.note != null) {
+            line(player, "Reviewer's note", stadium.review.note);
+        }
         line(player, "Red spawn", stadium.redSpawn == null ? null : describe(stadium.redSpawn));
         line(player, "Blue spawn", stadium.blueSpawn == null ? null : describe(stadium.blueSpawn));
         player.sendMessage(Component.text(" - Bounds: ", NamedTextColor.GRAY).append(stadium.bounds.isEmpty()
@@ -276,6 +290,7 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
             return false;
         }
         startEditing(player, stadium);
+        reviews.reset(stadium.review); // safety net: changing an approved stadium sends it back for review
         return true;
     }
 
@@ -308,6 +323,8 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
         save();
         player.sendMessage(Component.text("Confirmed " + stadium.name + ". The particles are gone and it is locked. "
                 + "Use /ccstadium edit " + stadium.name + " to change it again.", NamedTextColor.GREEN));
+        player.sendMessage(Component.text("Try it out with /testmatch colorcover " + stadium.name + ". When you're happy with it, use /ccstadium submit "
+                + stadium.name + " so a reviewer can approve it for everyone.", NamedTextColor.YELLOW));
     }
 
     /** /ccstadium edit [name]: unlocks the arena and brings the particles back. */
@@ -319,10 +336,17 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
             return;
         }
         startEditing(player, stadium); // locks whatever this player was editing before
+        boolean wasReviewed = stadium.review.status != Stadium.Approval.DRAFT;
         stadium.confirmed = false;
+        reviews.reset(stadium.review);
         save();
         player.sendMessage(Component.text("Editing " + stadium.name + ". The particles are back; use /ccstadium confirm "
                 + "when you are done.", NamedTextColor.GREEN));
+        if (wasReviewed) {
+            player.sendMessage(Component.text(stadium.name + " is no longer approved and can't be used in games until you "
+                    + "/ccstadium confirm and /ccstadium submit it again. You can still try it with /testmatch colorcover " + stadium.name + ".",
+                    NamedTextColor.YELLOW));
+        }
     }
 
     /** The named arena, or the one this player last worked on if no name is given. */
@@ -358,13 +382,64 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
         return l.getBlockX() + ", " + l.getBlockY() + ", " + l.getBlockZ();
     }
 
+    // ------------------------------------------------------------------ review (approval) and testing
+
+    /** /ccstadium submit [name]: asks the reviewers to look at a finished, confirmed stadium. */
+    private void submit(Player player, String[] args) {
+        ColorCoverStadium stadium = namedOrLast(player, args, "submit");
+        if (stadium == null) return;
+        reviews.submit(player, stadium.name, stadium.review, stadium.confirmed, stadium.missingParts(), this::save);
+    }
+
+    /** /ccstadium approve <name>: lets everyone play it. */
+    private void approve(Player player, String[] args) {
+        ColorCoverStadium stadium = named(player, args, "approve");
+        if (stadium == null) return;
+        reviews.approve(player, stadium.name, stadium.review, stadium.confirmed, stadium.missingParts(), this::save);
+    }
+
+    /** /ccstadium reject <name> [reason]: sends it back (also takes an approved stadium out of games). */
+    private void reject(Player player, String[] args) {
+        ColorCoverStadium stadium = named(player, args, "reject");
+        if (stadium == null) return;
+        reviews.reject(player, stadium.name, stadium.review, reviews.reviewParseNote(args), this::save);
+    }
+
+    /** /ccstadium pending: the stadiums of this type waiting for a reviewer. */
+    private void pending(Player player) {
+        if (!ArenaReview.isReviewer(player)) {
+            error(player, "Only stadium reviewers can do that.");
+            return;
+        }
+        List<String> names = pendingNames();
+        if (names.isEmpty()) {
+            player.sendMessage(Component.text("No Color Cover stadiums are waiting for review.", NamedTextColor.YELLOW));
+            return;
+        }
+        player.sendMessage(Component.text("Color Cover stadiums waiting for review:", NamedTextColor.GOLD));
+        for (String name : names) {
+            player.sendMessage(Component.text(" - " + name + "  (/testmatch colorcover " + name + ", then /ccstadium approve or reject)",
+                    NamedTextColor.WHITE));
+        }
+    }
+
+    /** Names of the stadiums waiting for review (for /stadium pending). */
+    List<String> pendingNames() {
+        return stadiums.values().stream().filter(s -> s.review.status == Stadium.Approval.PENDING).map(s -> s.name).toList();
+    }
+
+    /** Who may run /testmatch colorcover on a stadium: its creator, anyone allowed to edit these, and reviewers. */
+    boolean canTest(Player player, ColorCoverStadium stadium) {
+        return reviews.canTest(player, stadium.review.owner, "wfsbbfl.ccstadium");
+    }
+
     private void error(Player player, String message) {
         player.sendMessage(Component.text(message, NamedTextColor.RED));
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (!sender.hasPermission("wfsbbfl.ccstadium")) return List.of();
+        if (!sender.hasPermission("wfsbbfl.ccstadium") && !(sender instanceof Player reviewer && ArenaReview.isReviewer(reviewer))) return List.of();
         String prefix = args[args.length - 1].toLowerCase();
         List<String> options = new ArrayList<>();
         if (args.length == 1) options.addAll(SUBCOMMANDS);
@@ -444,6 +519,7 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
             if (stadium.blueSpawn != null) yaml.set(path + ".blueSpawn", stadium.blueSpawn);
             for (int i = 0; i < stadium.bounds.size(); i++) yaml.set(path + ".bounds." + (i + 1), stadium.bounds.get(i));
             yaml.set(path + ".confirmed", stadium.confirmed);
+            stadium.review.write(yaml, path);
         }
         try {
             plugin.getDataFolder().mkdirs();
@@ -455,6 +531,7 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
 
     private void load() {
         if (!file.exists()) return;
+        BuildWorldSupport.preload(plugin.getLogger(), file); // BuildWorld worlds may not be loaded yet
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
         ConfigurationSection section = yaml.getConfigurationSection("stadiums");
         if (section == null) return;
@@ -470,6 +547,7 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
                 stadium.bounds.add(point);
             }
             stadium.confirmed = yaml.getBoolean(path + ".confirmed", true);
+            stadium.review.read(yaml, path);
             stadiums.put(name.toLowerCase(), stadium);
         }
     }

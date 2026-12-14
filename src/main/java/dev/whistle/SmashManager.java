@@ -134,6 +134,27 @@ final class SmashManager implements Listener {
 
     /** With bypass (operators only, from /challenge bypass) the game can start with a single player. */
     String start(List<Player> players, boolean bypass) {
+        return start(players, bypass, null);
+    }
+
+    /**
+     * /testmatch smash <stadium>: the player tries one stadium on their own, whether or not it is approved yet.
+     * Returns a problem, or null once the game has started.
+     */
+    String test(Player player, String stadiumName) {
+        SmashStadium stadium = stadiums.get(stadiumName);
+        if (stadium == null || !stadiums.canTest(player, stadium)) return "No Smash stadium of yours called " + stadiumName + ".";
+        if (!stadium.isComplete()) return stadium.name + " isn't finished yet. Still missing: " + String.join(", ", stadium.missingParts()) + ".";
+        return start(List.of(player), true, stadium);
+    }
+
+    /** The finished stadiums this player may try with /testmatch (their own, or any for a reviewer). */
+    List<String> testableNames(Player player) {
+        return stadiums.all().stream().filter(s -> s.isComplete() && stadiums.canTest(player, s)).map(s -> s.name).toList();
+    }
+
+    /** Starts Smash, optionally forced onto one stadium (a test game: it plays even if the stadium isn't approved yet). */
+    private String start(List<Player> players, boolean bypass, SmashStadium forced) {
         List<Player> ready = players.stream()
                 .filter(p -> p.isOnline() && !matches.isInMatch(p.getUniqueId()) && !matches.isWatching(p.getUniqueId()))
                 .toList();
@@ -141,7 +162,8 @@ final class SmashManager implements Listener {
         if (ready.size() > MAX_PLAYERS) return "Smash can have at most " + MAX_PLAYERS + " players.";
 
         List<SmashStadium> free = new ArrayList<>();
-        for (SmashStadium stadium : stadiums.all()) {
+        for (SmashStadium stadium : forced != null ? List.of(forced) : stadiums.all()) {
+            if (forced == null && !stadium.isApproved()) continue; // only approved stadiums are picked for real games
             if (stadium.isComplete() && games.stream().noneMatch(g -> g.stadium == stadium)) free.add(stadium);
         }
         if (free.isEmpty()) return "No finished smash stadium is free right now, so Smash can't start.";

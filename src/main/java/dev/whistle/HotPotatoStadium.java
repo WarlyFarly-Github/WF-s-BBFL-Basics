@@ -16,6 +16,13 @@ final class HotPotatoStadium {
     static final int MAX_POSITIONS = 5; // starting positions per team: also the most players a team can have here
 
     final String name;
+
+    /** Review state: only approved stadiums are picked for games; see {@link Review}. */
+    final Review review = new Review();
+
+    boolean isApproved() {
+        return review.status == Stadium.Approval.APPROVED;
+    }
     final List<Location> bounds = new ArrayList<>();
     /** Starting positions, position 1 first. A slot is null until it has been set. */
     final Location[] redPositions = new Location[MAX_POSITIONS];

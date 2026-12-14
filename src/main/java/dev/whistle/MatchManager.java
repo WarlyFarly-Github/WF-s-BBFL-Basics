@@ -84,8 +84,10 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
     private static final int MIN_HALF_TIME_SECONDS = 30;   // half time: 30 seconds, 1 minute, 1:30 ...
     private static final int MAX_HALF_TIME_SECONDS = 600;
     private static final int HALF_TIME_STEP_SECONDS = 30;
+    /** Setup commands that wait until the host has chosen their own role. */
+    private static final List<String> HOST_SETUP_COMMANDS = List.of("invite", "stadium", "team", "start", "goal", "sub", "cards");
     private static final List<String> SUBCOMMANDS =
-            List.of("create", "invite", "stadium", "team", "start", "goal", "end", "leave", "accept", "decline", "watch", "sub", "cards");
+            List.of("create", "invite", "stadium", "team", "start", "goal", "end", "leave", "accept", "decline", "watch", "sub", "cards", "role");
 
     /** team == null: a referee invite. substitute: the invite is for the team's bench rather than its main players. */
     private record Invite(UUID host, Team team, long time, boolean substitute) {}
@@ -95,7 +97,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
      * SUB_TEAMS is the shortcut referees get from /match sub.
      */
     private enum MenuType { MAIN, TIMINGS, TEAMS, TEAM_ROLE, SUB_TEAMS, STADIUMS, PLAYERS, SUBS, SUB_OUT, CARDS,
-            LEAGUE_SIDE, LEAGUE_PICK }
+            LEAGUE_SIDE, LEAGUE_PICK, HOST_ROLE }
 
     /** The cards a referee can show. Two yellows are a red. */
     private enum Card { YELLOW, RED }
@@ -156,6 +158,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
     private static final int SLOT_REFEREE = 14;
     private static final int SLOT_BLUE_TEAM = 16;
     // Two-choice menus (Main / Substitute, and Red / Blue for referees).
+    private static final int SLOT_CENTER_ROLE = 13;
     private static final int SLOT_LEFT = 11;
     private static final int SLOT_RIGHT = 15;
     private static final int SLOT_INVITE_SUB = 18;
@@ -292,7 +295,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
     /** Matches that have started and have a stadium, so can be watched. */
     List<Match> runningMatches() {
         return new LinkedHashSet<>(matchByPlayer.values()).stream()
-                .filter(m -> m.started && m.stadium != null).toList();
+                .filter(m -> m.started && m.stadium != null && !m.test).toList(); // test matches are private
     }
 
     boolean isWatching(UUID id) {
@@ -384,17 +387,41 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
             sender.sendMessage(Component.text("Only players can use this command.", NamedTextColor.RED));
             return true;
         }
+        boolean testCommand = command.getName().equalsIgnoreCase("testmatch");
         if (args.length == 0) {
-            error(player, "Usage: /match <create|invite|stadium|team|start|goal|sub|cards|end|leave|accept|decline|watch>");
+            error(player, testCommand ? "Usage: /testmatch create | smash <stadium> | onebounce <stadium> | colorcover <stadium> | hotpotato <stadium>"
+                    : "Usage: /match <create|role|invite|stadium|team|start|goal|sub|cards|end|leave|accept|decline|watch>");
             return true;
         }
 
+        if (testCommand && MINIGAME_TEST_TYPES.contains(args[0].toLowerCase())) {
+            testMinigame(player, args[0].toLowerCase(), args);
+            return true;
+        }
+
+        // A host has to choose what they are (Red, Blue or referee) before anything else in the match setup.
+        if (!testCommand && HOST_SETUP_COMMANDS.contains(args[0].toLowerCase())) {
+            Match hosted = hostedMatchQuietly(player);
+            if (hosted != null && !hosted.hostHasRole()) {
+                error(player, "Choose your role first: pick Red, Blue or Referee in the menu, or use /match role <red|blue|referee>.");
+                openHostRoleMenu(player);
+                return true;
+            }
+        }
+
         switch (args[0].toLowerCase()) {
-            case "create" -> create(player, args);
+            case "role" -> roleCommand(player, args);
+            case "create" -> {
+                if (testCommand) createTest(player);
+                else create(player, args);
+            }
             case "invite" -> {
                 if (args.length >= 2 && args[1].equalsIgnoreCase("server")) {
                     // /match invite server: invite the whole Discord server (operators only).
-                    if (!player.hasPermission("wfsbbfl.match.invite.server")) {
+                    Match hosted = hostedMatchQuietly(player);
+                    if (hosted != null && hosted.test) {
+                        error(player, "Test matches can't ping the server.");
+                    } else if (!player.hasPermission("wfsbbfl.match.invite.server")) {
                         error(player, "Only operators can invite the whole server.");
                     } else {
                         discord.inviteServer(player, hostedMatchQuietly(player));
@@ -422,13 +449,23 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
             case "leave" -> leave(player);
             case "accept" -> accept(player);
             case "decline" -> decline(player);
-            default -> error(player, "Unknown subcommand. Use /match <create|invite|stadium|team|start|goal|sub|cards|end|leave|accept|decline|watch>");
+            default -> error(player, "Unknown subcommand. Use /match <create|role|invite|stadium|team|start|goal|sub|cards|end|leave|accept|decline|watch>");
         }
         return true;
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        boolean testCommand = command.getName().equalsIgnoreCase("testmatch");
+        if (testCommand && args.length == 1) {
+            List<String> options = new ArrayList<>(List.of("create"));
+            options.addAll(MINIGAME_TEST_TYPES);
+            return options.stream().filter(s -> s.startsWith(args[0].toLowerCase())).toList();
+        }
+        if (testCommand && args.length == 2 && MINIGAME_TEST_TYPES.contains(args[0].toLowerCase()) && sender instanceof Player tester) {
+            return minigameTestNames(tester, args[0].toLowerCase()).stream()
+                    .filter(n -> n.toLowerCase().startsWith(args[1].toLowerCase())).toList();
+        }
         if (args.length == 1) {
             return SUBCOMMANDS.stream().filter(s -> s.startsWith(args[0].toLowerCase())).toList();
         }
@@ -451,6 +488,9 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
             }
             return names;
         }
+        if (args.length == 2 && args[0].equalsIgnoreCase("role")) {
+            return List.of("red", "blue", "referee").stream().filter(n -> n.startsWith(args[1].toLowerCase())).toList();
+        }
         if (args.length == 2 && args[0].equalsIgnoreCase("goal")) {
             return List.of("red", "blue", "remove");
         }
@@ -471,9 +511,13 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
             return List.of();
         }
         if (args.length == 2 && args[0].equalsIgnoreCase("stadium")) {
-            return stadiums.names().stream().filter(n -> n.toLowerCase().startsWith(args[1].toLowerCase())).toList();
+            Match own = sender instanceof Player p ? matchByPlayer.get(p.getUniqueId()) : null;
+            List<String> choices = own != null && own.test && sender instanceof Player p
+                    ? stadiums.testable(p).stream().map(st -> st.name).toList() : stadiums.usableNames();
+            return choices.stream().filter(n -> n.toLowerCase().startsWith(args[1].toLowerCase())).toList();
         }
-        if (args.length == 2 && args[0].equalsIgnoreCase("create") && sender.hasPermission("wfsbbfl.bypass")) {
+        if (args.length == 2 && args[0].equalsIgnoreCase("create") && sender.hasPermission("wfsbbfl.bypass")
+                && !command.getName().equalsIgnoreCase("testmatch")) {
             return List.of("bypass");
         }
         if (args.length == 3 && args[0].equalsIgnoreCase("goal") && !args[1].equalsIgnoreCase("remove")) {
@@ -501,20 +545,9 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
             bypass = true;
         }
 
-        if (matchByPlayer.containsKey(host.getUniqueId())) {
-            error(host, "You are already in a match! Use /match leave first.");
-            return;
-        }
-        if (isWatching(host.getUniqueId()) || (smash != null && smash.isPlaying(host.getUniqueId()))
-                || (oneBounce != null && oneBounce.isPlaying(host.getUniqueId()))
-                || (colorCover != null && colorCover.isPlaying(host.getUniqueId()))
-                || (hotPotato != null && hotPotato.isPlaying(host.getUniqueId()))
-                || (training != null && training.isTraining(host.getUniqueId()))) {
-            error(host, "You are watching or playing something. Use /match leave first.");
-            return;
-        }
-        if (stadiums.names().isEmpty()) {
-            error(host, "There are no stadiums yet. A builder needs to make one with /stadium create first.");
+        if (!canHostNow(host)) return;
+        if (stadiums.usableNames().isEmpty()) {
+            error(host, "There are no approved stadiums yet. A builder needs to make one with /stadium create, and a reviewer has to approve it.");
             return;
         }
         boolean othersOnline = Bukkit.getOnlinePlayers().stream()
@@ -527,9 +560,167 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
         Match match = new Match(host.getUniqueId());
         match.bypass = bypass;
         matchByPlayer.put(host.getUniqueId(), match);
-        host.sendMessage(Component.text("Match created! You are on the ", NamedTextColor.GREEN)
-                .append(Component.text("Red", NamedTextColor.RED, TextDecoration.BOLD))
-                .append(Component.text(" team. Use the menu to choose a stadium, invite players and start.", NamedTextColor.GREEN)));
+        host.sendMessage(Component.text("Match created! First choose what you are: a Red player, a Blue player or a referee. "
+                + "Then you can choose a stadium, invite players and start.", NamedTextColor.GREEN));
+
+        openMainMenu(host); // opens the role menu until the host has chosen
+    }
+
+    /** /match role <red|blue|referee>: what the host is in their own match (can be changed until kick-off). */
+    private void roleCommand(Player host, String[] args) {
+        Match match = hostedMatch(host);
+        if (match == null) return;
+        if (args.length != 2) {
+            error(host, "Usage: /match role <red|blue|referee>");
+            return;
+        }
+        switch (args[1].toLowerCase()) {
+            case "red" -> assignHostRole(host, match, Team.RED, false);
+            case "blue" -> assignHostRole(host, match, Team.BLUE, false);
+            case "referee", "ref" -> assignHostRole(host, match, null, true);
+            default -> error(host, "Usage: /match role <red|blue|referee>");
+        }
+    }
+
+    /** Puts the host on a team, or makes them a referee. Returns true if it worked. */
+    private boolean assignHostRole(Player host, Match match, Team team, boolean referee) {
+        if (match.started) {
+            error(host, "You can't change your role once the match has started.");
+            return false;
+        }
+        UUID id = host.getUniqueId();
+        boolean wasReferee = match.referees.contains(id);
+        if (!referee && match.contains(id) && match.teamOf(id) == team) {
+            host.sendMessage(Component.text("You are already on the " + match.teamName(team) + " team.", NamedTextColor.YELLOW));
+            return true;
+        }
+        if (referee && wasReferee) {
+            host.sendMessage(Component.text("You are already a referee.", NamedTextColor.YELLOW));
+            return true;
+        }
+        if (referee && match.referees.size() >= Match.MAX_REFEREES) {
+            error(host, "A match can have at most " + Match.MAX_REFEREES + " referees.");
+            return false;
+        }
+        if (!referee && match.isFull(team)) {
+            error(host, "The " + match.teamName(team) + " team is full.");
+            return false;
+        }
+
+        // Step down from the old role first.
+        if (wasReferee) {
+            match.referees.remove(id);
+            restoreChestplate(match, host); // takes the whistle and cards back and restores the game mode
+            leaveStands(host, true);
+        }
+        match.teamSet(Team.RED).remove(id);
+        match.teamSet(Team.BLUE).remove(id);
+
+        if (referee) {
+            match.referees.add(id);
+            giveRefereeKit(match, host);
+            host.sendMessage(Component.text("You are a referee. Blow your whistle to pause and resume play, and use "
+                    + "/match goal <red|blue> or /match goal remove <red|blue> to change the score.", NamedTextColor.GREEN));
+        } else {
+            match.add(id, team);
+            host.sendMessage(Component.text("You are on the ", NamedTextColor.GREEN)
+                    .append(Component.text(match.teamName(team), match.teamColor(team), TextDecoration.BOLD))
+                    .append(Component.text(" team.", NamedTextColor.GREEN)));
+        }
+        return true;
+    }
+
+    /** First step of /match create: the host picks Red, Blue or Referee before anything else. */
+    private void openHostRoleMenu(Player host) {
+        Match match = menuMatch(host);
+        if (match == null) return;
+
+        MenuGui holder = new MenuGui(MenuType.HOST_ROLE, 0, 0, null);
+        Inventory inventory = newMenu(holder, "Choose Your Role");
+        inventory.setItem(SLOT_LEFT, teamItem(match, Team.RED, "Play for " + match.teamName(Team.RED), match.teamColor(Team.RED),
+                plain(match.size(Team.RED) + "/" + Match.MAX_PER_TEAM + " players", NamedTextColor.GRAY),
+                plain("Click to join this team.", NamedTextColor.YELLOW)));
+        inventory.setItem(SLOT_CENTER_ROLE, button(Material.WHITE_CANDLE, "Referee", NamedTextColor.WHITE,
+                plain("Run the match from the sidelines.", NamedTextColor.GRAY),
+                plain("Click to be a referee.", NamedTextColor.YELLOW)));
+        inventory.setItem(SLOT_RIGHT, teamItem(match, Team.BLUE, "Play for " + match.teamName(Team.BLUE), match.teamColor(Team.BLUE),
+                plain(match.size(Team.BLUE) + "/" + Match.MAX_PER_TEAM + " players", NamedTextColor.GRAY),
+                plain("Click to join this team.", NamedTextColor.YELLOW)));
+        inventory.setItem(SLOT_CANCEL, button(Material.RED_CONCRETE, "Cancel Match", NamedTextColor.RED,
+                plain("Cancels this match.", NamedTextColor.GRAY)));
+        host.openInventory(inventory);
+    }
+
+    private static final List<String> MINIGAME_TEST_TYPES = List.of("smash", "onebounce", "colorcover", "hotpotato");
+
+    /**
+     * /testmatch smash|onebounce|colorcover|hotpotato <stadium>: the player tries one of their own minigame stadiums
+     * on their own, approved or not. Nobody else joins, and nothing is announced.
+     */
+    private void testMinigame(Player player, String type, String[] args) {
+        if (args.length != 2) {
+            error(player, "Usage: /testmatch " + type + " <stadium>");
+            return;
+        }
+        if (!canHostNow(player)) return;
+        String problem = switch (type) {
+            case "smash" -> smash == null ? "Smash isn't available." : smash.test(player, args[1]);
+            case "onebounce" -> oneBounce == null ? "One-Bounce isn't available." : oneBounce.test(player, args[1]);
+            case "colorcover" -> colorCover == null ? "Color Cover isn't available." : colorCover.test(player, args[1]);
+            default -> hotPotato == null ? "Hot Potato isn't available." : hotPotato.test(player, args[1]);
+        };
+        if (problem != null) {
+            error(player, problem);
+            return;
+        }
+        player.sendMessage(Component.text("Test game started on your own. Nobody else can join and nothing is announced or recorded. "
+                + "Leave with /match leave.", NamedTextColor.GRAY));
+    }
+
+    private List<String> minigameTestNames(Player player, String type) {
+        return switch (type) {
+            case "smash" -> smash == null ? List.<String>of() : smash.testableNames(player);
+            case "onebounce" -> oneBounce == null ? List.<String>of() : oneBounce.testableNames(player);
+            case "colorcover" -> colorCover == null ? List.<String>of() : colorCover.testableNames(player);
+            default -> hotPotato == null ? List.<String>of() : hotPotato.testableNames(player);
+        };
+    }
+
+    /** The checks every new match needs: the host isn't already in or watching a match or game. */
+    private boolean canHostNow(Player host) {
+        if (matchByPlayer.containsKey(host.getUniqueId())) {
+            error(host, "You are already in a match! Use /match leave first.");
+            return false;
+        }
+        if (isWatching(host.getUniqueId()) || (smash != null && smash.isPlaying(host.getUniqueId()))
+                || (oneBounce != null && oneBounce.isPlaying(host.getUniqueId()))
+                || (colorCover != null && colorCover.isPlaying(host.getUniqueId()))
+                || (hotPotato != null && hotPotato.isPlaying(host.getUniqueId()))
+                || (training != null && training.isTraining(host.getUniqueId()))) {
+            error(host, "You are watching or playing something. Use /match leave first.");
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * /testmatch create: a private match on one of the player's own stadiums (finished, but not necessarily approved).
+     * It has no server ping, no league teams, can't be watched by others, and nothing in it counts for the leaderboards.
+     */
+    private void createTest(Player host) {
+        if (!canHostNow(host)) return;
+        if (stadiums.testable(host).isEmpty()) {
+            error(host, "You have no finished stadium to test. Build one with /stadium create (or ask the owner to /stadium invite you).");
+            return;
+        }
+
+        Match match = new Match(host.getUniqueId());
+        match.add(host.getUniqueId(), Team.RED); // a test match has no role step: the host just tests
+        match.setTest();
+        matchByPlayer.put(host.getUniqueId(), match);
+        host.sendMessage(Component.text("Test match created! ", NamedTextColor.GREEN, TextDecoration.BOLD)
+                .append(Component.text("Choose one of your stadiums and start. You can invite players to try it with you, but there is no "
+                        + "server ping or league teams, nobody else can watch, and nothing counts for the leaderboards.", NamedTextColor.GREEN)));
 
         openMainMenu(host);
     }
@@ -542,12 +733,19 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
 
     /** Why the match can't start yet, or null if it is ready. */
     private String startProblem(Match match) {
+        if (!match.hostHasRole()) {
+            return "Choose your role first: Red, Blue or Referee (/match role <red|blue|referee>).";
+        }
         if (match.stadium == null) {
             return "You must choose a stadium before starting (Change Stadium, or /match stadium <name>).";
         }
         if (!match.stadium.isComplete()) {
             return "The stadium " + match.stadium.name + " isn't finished (still needs: "
                     + String.join(", ", match.stadium.missingParts()) + "). Choose another stadium.";
+        }
+        if (!match.test && !match.stadium.isApproved()) {
+            return "The stadium " + match.stadium.name + " hasn't been approved yet (" + match.stadium.approval.label
+                    + "). Choose another stadium.";
         }
         if (!match.started && (stadiumInUse(match.stadium) || (quick != null && quick.isReserved(match.stadium)))) {
             return "The stadium " + match.stadium.name + " is being used by another match right now.";
@@ -670,7 +868,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
         List<Stadium> free = new ArrayList<>();
         for (String name : stadiums.names()) {
             Stadium stadium = stadiums.get(name);
-            if (stadium != null && stadium.isComplete() && !stadiumInUse(stadium)
+            if (stadium != null && stadium.isUsable() && !stadiumInUse(stadium)
                     && (quick == null || !quick.isReserved(stadium))) {
                 free.add(stadium);
             }
@@ -682,7 +880,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
                                      boolean duel, boolean rouletteMode) {
         List<Player> ready = new ArrayList<>(players.stream()
                 .filter(p -> p.isOnline() && !matchByPlayer.containsKey(p.getUniqueId())).toList());
-        if (ready.size() < 2 || !stadium.isComplete() || stadiumInUse(stadium)) return false;
+        if (ready.size() < 2 || !stadium.isUsable() || stadiumInUse(stadium)) return false;
 
         Match match = new Match();
         match.stadium = stadium;
@@ -870,7 +1068,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
                 if (match.stadium.goalContains(defending, ballCenter)) {
                     Team scoring = defending == Team.RED ? Team.BLUE : Team.RED;
                     // Leaderboard: the last player to touch the ball gets the goal, unless it went into their own net.
-                    if (leaderboard != null && match.lastKicker != null && match.contains(match.lastKicker)
+                    if (leaderboard != null && !match.test && match.lastKicker != null && match.contains(match.lastKicker)
                             && match.teamOf(match.lastKicker) == scoring) {
                         leaderboard.recordGoal(match.lastKicker, match.playTicks);
                     }
@@ -969,8 +1167,9 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
             return;
         }
         Stadium stadium = stadiums.get(args[1]);
-        if (stadium == null) {
-            error(host, "No stadium called " + args[1] + ".");
+        // Test matches only see the host's own stadiums; everyone else only sees approved ones.
+        if (stadium == null || (match.test ? !stadiums.canTest(host, stadium) : !stadium.isApproved())) {
+            error(host, "No " + (match.test ? "stadium of yours" : "approved stadium") + " called " + args[1] + ".");
             return;
         }
         applyStadium(host, match, stadium);
@@ -998,6 +1197,10 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
 
     /** Whether this match can have league teams set right now; tells the host why not if it can't. */
     private boolean canSetLeagueTeams(Player host, Match match) {
+        if (match.test) {
+            error(host, "League teams can't be used in test matches.");
+            return false;
+        }
         if (match.duel || match.quick) {
             error(host, "League teams can only be used in league matches, not quickmatches or duels.");
             return false;
@@ -1056,6 +1259,11 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
         if (!missing.isEmpty()) {
             error(host, stadium.name + " isn't finished, so it can't be used yet. It still needs: "
                     + String.join(", ", missing) + ".");
+            return;
+        }
+        if (match.test ? !stadiums.canTest(host, stadium) : !stadium.isApproved()) {
+            error(host, stadium.name + (match.test ? " isn't one of your stadiums, so you can't test it."
+                    : " hasn't been approved yet (" + stadium.approval.label + "), so it can't be used in games."));
             return;
         }
         match.stadium = stadium;
@@ -1234,6 +1442,10 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
     private void openMainMenu(Player host) {
         Match match = menuMatch(host);
         if (match == null) return;
+        if (!match.hostHasRole()) { // the host chooses Red, Blue or referee before anything else
+            openHostRoleMenu(host);
+            return;
+        }
 
         MenuGui holder = new MenuGui(MenuType.MAIN, 0, 0, null);
         Inventory inventory = newMenu(holder, "Match Setup");
@@ -1247,12 +1459,17 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
                 plain("Click to change the timings.", NamedTextColor.YELLOW)));
         inventory.setItem(SLOT_STADIUM, button(Material.BIRCH_LOG, "Change Stadium", NamedTextColor.BLUE,
                 plain("Current: " + (match.stadium == null ? "none chosen" : match.stadium.name), NamedTextColor.GRAY)));
-        inventory.setItem(SLOT_TEAMS, button(Material.WHITE_BANNER, "League Teams", NamedTextColor.AQUA,
-                Component.text("Red: ", NamedTextColor.GRAY).append(Component.text(match.teamName(Team.RED), match.teamColor(Team.RED)))
-                        .decoration(TextDecoration.ITALIC, false),
-                Component.text("Blue: ", NamedTextColor.GRAY).append(Component.text(match.teamName(Team.BLUE), match.teamColor(Team.BLUE)))
-                        .decoration(TextDecoration.ITALIC, false),
-                plain("Click to pick a league team for each side.", NamedTextColor.YELLOW)));
+        if (match.test) {
+            inventory.setItem(SLOT_TEAMS, button(Material.BARRIER, "League Teams", NamedTextColor.DARK_GRAY,
+                    plain("Not available in test matches.", NamedTextColor.GRAY)));
+        } else {
+            inventory.setItem(SLOT_TEAMS, button(Material.WHITE_BANNER, "League Teams", NamedTextColor.AQUA,
+                    Component.text("Red: ", NamedTextColor.GRAY).append(Component.text(match.teamName(Team.RED), match.teamColor(Team.RED)))
+                            .decoration(TextDecoration.ITALIC, false),
+                    Component.text("Blue: ", NamedTextColor.GRAY).append(Component.text(match.teamName(Team.BLUE), match.teamColor(Team.BLUE)))
+                            .decoration(TextDecoration.ITALIC, false),
+                    plain("Click to pick a league team for each side.", NamedTextColor.YELLOW)));
+        }
         inventory.setItem(SLOT_CANCEL, button(Material.RED_CONCRETE, "Cancel Match", NamedTextColor.RED,
                 plain("Cancels this match.", NamedTextColor.GRAY)));
         inventory.setItem(SLOT_START, button(Material.LIME_CONCRETE, "Start Match", NamedTextColor.GREEN));
@@ -1305,7 +1522,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
         MenuGui holder = new MenuGui(MenuType.TEAMS, 0, 0, null);
         Inventory inventory = newMenu(holder, "Choose Team");
         inventory.setItem(SLOT_RED_TEAM, teamItem(match, Team.RED));
-        if (host.hasPermission("wfsbbfl.match.invite.server")) {
+        if (host.hasPermission("wfsbbfl.match.invite.server") && !match.test) {
             // A goat horn: the call that gets everyone's attention.
             inventory.setItem(SLOT_SERVER_INVITE, button(Material.GOAT_HORN, "Invite Server", NamedTextColor.AQUA,
                     plain("Invites the whole Discord server to this match.", NamedTextColor.GRAY),
@@ -1453,10 +1670,9 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
         List<ItemStack> entries = new ArrayList<>();
         switch (type) {
             case STADIUMS -> {
-                for (String name : stadiums.names()) {
-                    Stadium stadium = stadiums.get(name);
-                    if (stadium != null) entries.add(createStadiumItem(stadium));
-                }
+                // A test match offers the host's own stadiums (approved or not); other matches only approved ones.
+                List<Stadium> choices = match.test ? stadiums.testable(host) : stadiums.usable();
+                for (Stadium stadium : choices) entries.add(createStadiumItem(stadium));
             }
             case SUBS -> {
                 for (UUID id : match.subs(team)) {
@@ -1562,7 +1778,8 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
                 statusLore("Player positions", stadium.positionsComplete(Team.RED) && stadium.positionsComplete(Team.BLUE)),
                 Component.empty(),
                 stadium.isComplete() ? plain("Click to select", NamedTextColor.YELLOW)
-                        : plain("Not finished: can't be used yet", NamedTextColor.RED)));
+                        : plain("Not finished: can't be used yet", NamedTextColor.RED),
+                plain("Review: " + stadium.approval.label, stadium.isApproved() ? NamedTextColor.GREEN : NamedTextColor.YELLOW)));
         meta.getPersistentDataContainer().set(stadiumKey, PersistentDataType.STRING, stadium.name);
         item.setItemMeta(meta);
         return item;
@@ -1625,12 +1842,33 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
                         cancelMatch(match);
                     });
                     case SLOT_INVITE -> later(() -> openTeamMenu(host));
-                    case SLOT_TEAMS -> later(() -> openLeagueSideMenu(host));
+                    case SLOT_TEAMS -> later(() -> {
+                        if (canSetLeagueTeams(host, match)) openLeagueSideMenu(host);
+                    });
                     case SLOT_TIMINGS -> later(() -> openTimingsMenu(host));
                     case SLOT_STADIUM -> later(() -> openPagedMenu(host, MenuType.STADIUMS, 1, null));
                     case SLOT_START -> later(() -> {
                         if (beginMatch(host, match)) host.closeInventory();
                         else openMainMenu(host); // not ready: warn in chat and show the menu again
+                    });
+                    default -> { }
+                }
+            }
+            case HOST_ROLE -> {
+                if (match.started) {
+                    later(host::closeInventory);
+                    return;
+                }
+                switch (slot) {
+                    case SLOT_CANCEL -> later(() -> {
+                        host.closeInventory();
+                        cancelMatch(match);
+                    });
+                    case SLOT_LEFT, SLOT_RIGHT, SLOT_CENTER_ROLE -> later(() -> {
+                        boolean referee = slot == SLOT_CENTER_ROLE;
+                        Team team = slot == SLOT_LEFT ? Team.RED : Team.BLUE;
+                        if (assignHostRole(host, match, referee ? null : team, referee)) openMainMenu(host);
+                        else openHostRoleMenu(host);
                     });
                     default -> { }
                 }
@@ -1668,7 +1906,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
                     case SLOT_BLUE_TEAM -> later(() -> openTeamRoleMenu(host, Team.BLUE));
                     case SLOT_REFEREE -> later(() -> openPagedMenu(host, MenuType.PLAYERS, 1, null)); // null team = referee
                     case SLOT_SERVER_INVITE -> {
-                        if (host.hasPermission("wfsbbfl.match.invite.server")) {
+                        if (host.hasPermission("wfsbbfl.match.invite.server") && !match.test) {
                             later(() -> {
                                 discord.inviteServer(host, match);
                                 openTeamMenu(host); // refreshes the "already sent" line
@@ -1920,23 +2158,33 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
 
     /** As above; with pushable false, walking or bumping into the ball does nothing (only hits move it). */
     SulfurCube createBallEntity(Location location, Component name, boolean pushable) {
-        return location.getWorld().spawn(location, SulfurCube.class, cube -> {
-            cube.setCollidable(pushable);
-            if (!pushable) {
-                cube.setMaximumNoDamageTicks(0); // challenge balls can be tapped again straight away
-                cube.setNoDamageTicks(0);
-            }
-            cube.setSize(2);
-            cube.setAdult();
-            cube.setAgeLock(true);
-            cube.customName(name);
-            cube.setCustomNameVisible(true);
-            cube.setGlowing(true);
-            cube.setAware(false);              // no AI: it only moves when kicked
-            cube.setPersistent(true);
-            cube.setRemoveWhenFarAway(false);
-            cube.getPersistentDataContainer().set(ballKey, PersistentDataType.BYTE, (byte) 1);
-        });
+        // The spot in the world that is loaded now (BuildWorld unloads and reloads worlds), and a region plugin
+        // such as WorldGuard may not cancel this spawn (see BuildWorldSupport).
+        Location spot = BuildWorldSupport.live(location);
+        BuildWorldSupport.beginBallSpawn();
+        try {
+            SulfurCube ball = spot.getWorld().spawn(spot, SulfurCube.class, cube -> {
+                cube.setCollidable(pushable);
+                if (!pushable) {
+                    cube.setMaximumNoDamageTicks(0); // challenge balls can be tapped again straight away
+                    cube.setNoDamageTicks(0);
+                }
+                cube.setSize(2);
+                cube.setAdult();
+                cube.setAgeLock(true);
+                cube.customName(name);
+                cube.setCustomNameVisible(true);
+                cube.setGlowing(true);
+                cube.setAware(false);              // no AI: it only moves when kicked
+                cube.setPersistent(true);
+                cube.setRemoveWhenFarAway(false);
+                cube.getPersistentDataContainer().set(ballKey, PersistentDataType.BYTE, (byte) 1);
+            });
+            if (!ball.isValid()) BuildWorldSupport.reportFailedSpawn(plugin.getLogger(), spot);
+            return ball;
+        } finally {
+            BuildWorldSupport.endBallSpawn();
+        }
     }
 
     /** The velocity a kick by this player gives the ball: where they face, harder when sprinting. */
@@ -2104,7 +2352,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
     private void tickTimer(Match match) {
         if (match.phase == Match.Phase.COUNTDOWN || match.paused) return;
 
-        if (leaderboard != null) {
+        if (leaderboard != null && !match.test) {
             for (Player p : match.onlineMembers()) leaderboard.addPlaySeconds(p.getUniqueId(), 1);
         }
         match.secondsLeft--;
@@ -3125,12 +3373,12 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
 
     private void endMatch(Match match, String reason) {
         announceToDiscord(match, !match.started); // ended before kick-off counts as cancelled
-        if (leaderboard != null && match.fullTime) { // played to a result: counts as a match for everyone, for the win percentage
+        if (leaderboard != null && match.fullTime && !match.test) { // played to a result: counts as a match for everyone, for the win percentage
             for (Team team : Team.values()) {
                 for (UUID id : match.teamSet(team)) leaderboard.recordMatchPlayed(id);
             }
         }
-        if (leaderboard != null && match.fullTime && match.redScore != match.blueScore) {
+        if (leaderboard != null && match.fullTime && !match.test && match.redScore != match.blueScore) {
             Team winning = match.redScore > match.blueScore ? Team.RED : Team.BLUE;
             for (UUID id : match.teamSet(winning)) leaderboard.recordWin(id);
         }
@@ -3159,6 +3407,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
             match.hideBar(p);
             p.sendMessage(message);
             p.sendMessage(overview);
+            if (match.test) p.sendMessage(Component.text("This was a test match: nothing was recorded.", NamedTextColor.GRAY));
         }
         if (match.duel && celebration != null) {
             // Duels are a challenge: the winner (if the score isn't level) gets the celebration, everyone the sound.
@@ -3186,7 +3435,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
 
     /** If the whole Discord server was invited to this match, tells Discord that it is over (or was cancelled). */
     private void announceToDiscord(Match match, boolean cancelled) {
-        if (!match.serverInvited) return;
+        if (!match.serverInvited || match.test) return;
         match.serverInvited = false; // only once, however many ways there are to end a match
         String red = match.duel ? match.duelName(Team.RED) : "Red Team";
         String blue = match.duel ? match.duelName(Team.BLUE) : "Blue Team";

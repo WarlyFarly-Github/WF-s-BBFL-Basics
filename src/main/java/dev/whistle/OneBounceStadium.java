@@ -16,6 +16,13 @@ final class OneBounceStadium {
     static final int MAX_BOUNDS_POINTS = 32;
 
     final String name;
+
+    /** Review state: only approved stadiums are picked for games; see {@link Review}. */
+    final Review review = new Review();
+
+    boolean isApproved() {
+        return review.status == Stadium.Approval.APPROVED;
+    }
     Location ballPos;
     double radius; // 0 until set
     /** Optional polygon marking the edge of play. Empty means the circle is the edge. */

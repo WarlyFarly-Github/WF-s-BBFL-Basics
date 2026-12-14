@@ -241,6 +241,27 @@ final class ColorCoverManager implements Listener {
      * (on the red team) to practise. Returns a problem or null.
      */
     String start(List<Player> players, boolean bypass) {
+        return start(players, bypass, null);
+    }
+
+    /**
+     * /testmatch colorcover <stadium>: the player tries one stadium on their own, whether or not it is approved yet.
+     * Returns a problem, or null once the game has started.
+     */
+    String test(Player player, String stadiumName) {
+        ColorCoverStadium stadium = stadiums.get(stadiumName);
+        if (stadium == null || !stadiums.canTest(player, stadium)) return "No Color Cover stadium of yours called " + stadiumName + ".";
+        if (!stadium.isComplete()) return stadium.name + " isn't finished yet. Still missing: " + String.join(", ", stadium.missingParts()) + ".";
+        return start(List.of(player), true, stadium);
+    }
+
+    /** The finished stadiums this player may try with /testmatch (their own, or any for a reviewer). */
+    List<String> testableNames(Player player) {
+        return stadiums.all().stream().filter(s -> s.isComplete() && stadiums.canTest(player, s)).map(s -> s.name).toList();
+    }
+
+    /** Starts Color Cover, optionally forced onto one stadium (a test game: it plays even if the stadium isn't approved yet). */
+    private String start(List<Player> players, boolean bypass, ColorCoverStadium forced) {
         List<Player> ready = new ArrayList<>(players.stream()
                 .filter(p -> p.isOnline() && !matches.isInMatch(p.getUniqueId()) && !matches.isWatching(p.getUniqueId()))
                 .toList());
@@ -249,8 +270,9 @@ final class ColorCoverManager implements Listener {
 
         List<ColorCoverStadium> free = new ArrayList<>();
         boolean anyFinished = false;
-        for (ColorCoverStadium stadium : stadiums.all()) {
+        for (ColorCoverStadium stadium : forced != null ? List.of(forced) : stadiums.all()) {
             if (!stadium.isComplete()) continue;
+            if (forced == null && !stadium.isApproved()) continue; // only approved stadiums are picked for real games
             anyFinished = true;
             if (!inUse(stadium)) free.add(stadium);
         }

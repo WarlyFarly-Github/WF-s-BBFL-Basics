@@ -34,6 +34,7 @@ public final class WFsBBFLBasics extends JavaPlugin implements Listener {
     private QuickMatchManager quickMatches;
     private LeaderboardManager leaderboard;
     private BuildersGuide buildersGuide;
+    private SitManager sitManager;
     private final Map<UUID, Long> lastBlown = new HashMap<>();
 
     @Override
@@ -45,6 +46,7 @@ public final class WFsBBFLBasics extends JavaPlugin implements Listener {
 
         whistleKey = new NamespacedKey(this, "whistle");
         getServer().getPluginManager().registerEvents(this, this);
+        getServer().getPluginManager().registerEvents(new BuildWorldSupport(this), this); // BuildWorld worlds: loading, unloads, the ball
 
         getServer().getPluginManager().registerEvents(new VoidRescue(this), this);
 
@@ -66,10 +68,19 @@ public final class WFsBBFLBasics extends JavaPlugin implements Listener {
         matches = new MatchManager(this, stadiums);
         matches.setWhistle(this::createWhistle);
         getServer().getPluginManager().registerEvents(matches, this);
+        sitManager = new SitManager(this, matches);
+        getServer().getPluginManager().registerEvents(sitManager, this);
+        PluginCommand sitCommand = getCommand("sit");
+        if (sitCommand != null) sitCommand.setExecutor(sitManager);
         PluginCommand matchCommand = getCommand("match");
         if (matchCommand != null) {
             matchCommand.setExecutor(matches);
             matchCommand.setTabCompleter(matches);
+        }
+        PluginCommand testMatchCommand = getCommand("testmatch"); // same handler: /testmatch create starts a private test match
+        if (testMatchCommand != null) {
+            testMatchCommand.setExecutor(matches);
+            testMatchCommand.setTabCompleter(matches);
         }
 
         leaderboard = new LeaderboardManager(this);
@@ -135,6 +146,11 @@ public final class WFsBBFLBasics extends JavaPlugin implements Listener {
         }
         HotPotatoManager hotPotato = new HotPotatoManager(this, matches, hotPotatoStadiums, celebration);
         matches.setHotPotato(hotPotato);
+        // /stadium pending lists the other kinds of stadium waiting for review too.
+        stadiums.addPendingSource("Smash", "smash", "smashstadium", smashStadiums::pendingNames);
+        stadiums.addPendingSource("One-Bounce", "onebounce", "obstadium", oneBounceStadiums::pendingNames);
+        stadiums.addPendingSource("Color Cover", "colorcover", "ccstadium", colorCoverStadiums::pendingNames);
+        stadiums.addPendingSource("Hot Potato", "hotpotato", "hpstadium", hotPotatoStadiums::pendingNames);
         getServer().getPluginManager().registerEvents(hotPotato, this);
 
         TrainingManager training = new TrainingManager(this, matches, stadiums);
@@ -209,6 +225,7 @@ public final class WFsBBFLBasics extends JavaPlugin implements Listener {
 
     @Override
     public void onDisable() {
+        if (sitManager != null) sitManager.shutdown();
         if (buildersGuide != null) buildersGuide.shutdown();
         if (minigamesLobby != null) minigamesLobby.shutdown();
         if (quickMatches != null) quickMatches.shutdown();
@@ -218,6 +235,8 @@ public final class WFsBBFLBasics extends JavaPlugin implements Listener {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        // Only /whistle is handled here: any command without its own executor must not fall through and give a whistle.
+        if (!command.getName().equalsIgnoreCase("whistle")) return false;
         if (!(sender instanceof Player player)) {
             sender.sendMessage(Component.text("Only players can use this command.", NamedTextColor.RED));
             return true;
