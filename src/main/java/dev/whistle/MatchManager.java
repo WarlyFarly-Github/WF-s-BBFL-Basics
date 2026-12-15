@@ -989,7 +989,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
             String subtitle = args.length > teamArg + 1
                     ? "Scored by " + args[teamArg + 1] + " (added by " + official.getName() + ")"
                     : "Added by " + official.getName();
-            scoreGoalWithSubtitle(match, team, subtitle);
+            scoreGoalWithSubtitle(match, team, subtitle, false, args.length > teamArg + 1 ? args[teamArg + 1] : null);
             return;
         }
         String scorer = args.length > teamArg + 1 ? args[teamArg + 1] : lastScorerName(match);
@@ -1019,18 +1019,15 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
 
     /** Adds the goal, shows the title and starts the 5 second freeze. */
     private void scoreGoal(Match match, Team team, String scorer) {
-        scoreGoalWithSubtitle(match, team, "Scored by " + scorer);
+        scoreGoalWithSubtitle(match, team, "Scored by " + scorer, false, scorer);
     }
 
     /** As scoreGoal, but with the exact text for the goal title's subtitle (referees' goals say who added them). */
-    private void scoreGoalWithSubtitle(Match match, Team team, String subtitleText) {
-        scoreGoalWithSubtitle(match, team, subtitleText, false);
-    }
-
-    /** As above; an own goal shows "Own Goal!" as the headline instead of "Goal!". */
-    private void scoreGoalWithSubtitle(Match match, Team team, String subtitleText, boolean ownGoal) {
+    /** As above; an own goal shows "Own Goal!" as the headline instead of "Goal!". scorerName (may be null) goes in the overview. */
+    private void scoreGoalWithSubtitle(Match match, Team team, String subtitleText, boolean ownGoal, String scorerName) {
         if (match.phase == Match.Phase.COUNTDOWN) return;
         match.addGoal(team);
+        match.logGoal(team, scorerName, ownGoal);
 
         // The title stays up for the whole freeze; the countdown itself runs on the action bar.
         Component headline = ownGoal
@@ -1077,7 +1074,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
                     boolean ownGoal = match.lastKicker != null && match.contains(match.lastKicker)
                             && match.teamOf(match.lastKicker) == defending;
                     if (ownGoal) {
-                        scoreGoalWithSubtitle(match, scoring, "Own goal by " + lastScorerName(match), true);
+                        scoreGoalWithSubtitle(match, scoring, "Own goal by " + lastScorerName(match), true, lastScorerName(match));
                     } else {
                         scoreGoal(match, scoring, lastScorerName(match));
                     }
@@ -3568,11 +3565,14 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
                 : Component.text(match.teamName(Team.BLUE) + " Team: ", match.teamColor(Team.BLUE));
         Component overview = Component.text("Overview:", NamedTextColor.GOLD, TextDecoration.BOLD)
                 .appendNewline()
-                .append(redLine.append(Component.text(match.redScore, NamedTextColor.WHITE)))
-                .appendNewline()
-                .append(blueLine.append(Component.text(match.blueScore, NamedTextColor.WHITE)))
-                .appendNewline()
-                .append(resultLine(match));
+                .append(redLine.append(Component.text(match.redScore, NamedTextColor.WHITE)));
+        Component redScorers = scorersLine(match, Team.RED);
+        if (redScorers != null) overview = overview.appendNewline().append(redScorers);
+        overview = overview.appendNewline()
+                .append(blueLine.append(Component.text(match.blueScore, NamedTextColor.WHITE)));
+        Component blueScorers = scorersLine(match, Team.BLUE);
+        if (blueScorers != null) overview = overview.appendNewline().append(blueScorers);
+        overview = overview.appendNewline().append(resultLine(match));
 
         List<Player> members = new ArrayList<>(match.onlineMembers());
         for (Player p : match.onlineAudience()) {
@@ -3633,6 +3633,34 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
                 "redscore", String.valueOf(match.redScore),
                 "bluescore", String.valueOf(match.blueScore),
                 "result", result));
+    }
+
+    /**
+     * "  Alice x2 (12', 30'), Bob (40'), Carol (own goal, 50')": who scored the team's goals and when (the minute of live
+     * play). Null if the team scored nothing. Goals added without a name by a referee are listed as "Unattributed".
+     */
+    private Component scorersLine(Match match, Team team) {
+        record Scorer(String name, boolean own) { }
+        Map<Scorer, List<String>> byScorer = new java.util.LinkedHashMap<>();
+        for (Match.GoalEvent goal : match.goalLog) {
+            if (goal.team() != team) continue;
+            String name = goal.scorer() == null ? "Unattributed" : goal.scorer();
+            String when = goal.ownGoal() ? "own goal, " + goal.minute() + "'" : goal.minute() + "'";
+            byScorer.computeIfAbsent(new Scorer(name, goal.ownGoal()), k -> new ArrayList<>()).add(when);
+        }
+        if (byScorer.isEmpty()) return null;
+
+        Component line = Component.text("  ", NamedTextColor.GRAY);
+        boolean first = true;
+        for (Map.Entry<Scorer, List<String>> entry : byScorer.entrySet()) {
+            List<String> times = entry.getValue();
+            if (!first) line = line.append(Component.text(", ", NamedTextColor.GRAY));
+            first = false;
+            line = line.append(Component.text(entry.getKey().name(), NamedTextColor.WHITE));
+            if (times.size() > 1) line = line.append(Component.text(" x" + times.size(), NamedTextColor.YELLOW));
+            line = line.append(Component.text(" (" + String.join(", ", times) + ")", NamedTextColor.GRAY));
+        }
+        return line;
     }
 
     private Component resultLine(Match match) {

@@ -71,6 +71,8 @@ final class StadiumWorld implements Listener {
     private static final int HUB_CLEARANCE = 64;
     /** Stadiums are packed into rows this wide (in blocks) before a new row is started. */
     private static final int ROW_LIMIT = 4096;
+    /** Stadiums are always placed at least this many chunks apart, whatever the config says. */
+    private static final int MIN_GAP_CHUNKS = 33;
     /** A stadium may be moved only if it is not in use by a game; a waiting move is retried every tick. */
     private static final String PERMISSION_ADMIN = "wfsbbfl.stadium.admin";
 
@@ -231,8 +233,8 @@ final class StadiumWorld implements Listener {
     // ------------------------------------------------------------------ settings
 
     private int gap() {
-        int gap = Math.max(16, plugin.getConfig().getInt("stadium-world.gap", 32));
-        return (gap + 15) / 16 * 16;
+        int min = MIN_GAP_CHUNKS * 16;
+        return roundUp16(Math.max(min, plugin.getConfig().getInt("stadium-world.gap", min)));
     }
 
     private int maxSize() {

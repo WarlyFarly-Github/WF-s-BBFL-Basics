@@ -315,15 +315,32 @@ final class Match {
         player.hideBossBar(timerBar);
     }
 
+    /** One goal, for the end-of-match overview. The team is the one the goal counted for; scorer is null if nobody was named. */
+    record GoalEvent(Team team, String scorer, boolean ownGoal, int minute) { }
+
+    /** Every goal in the order it was scored. */
+    final List<GoalEvent> goalLog = new ArrayList<>();
+
     void addGoal(Team team) {
         if (team == Team.RED) redScore++;
         else blueScore++;
         updateBar();
     }
 
+    /** Notes who scored the goal that was just added with addGoal. */
+    void logGoal(Team team, String scorer, boolean ownGoal) {
+        goalLog.add(new GoalEvent(team, scorer, ownGoal, playTicks / 1200 + 1));
+    }
+
     void removeGoal(Team team) {
         if (team == Team.RED) redScore = Math.max(0, redScore - 1);
         else blueScore = Math.max(0, blueScore - 1);
+        for (int i = goalLog.size() - 1; i >= 0; i--) { // a referee took the latest goal of that team away
+            if (goalLog.get(i).team() == team) {
+                goalLog.remove(i);
+                break;
+            }
+        }
         updateBar();
     }
 

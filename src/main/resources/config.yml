@@ -15,8 +15,9 @@ buildworld:
 stadium-world:
   # The world's name. It is created (as a void world) on first start.
   name: stadium_world
-  # Blocks of empty space kept between stadiums (rounded up to a multiple of 16, at least 16).
-  gap: 32
+  # Blocks of empty space kept between newly placed stadiums (rounded up to a multiple of 16).
+  # Always at least 528 (33 chunks); lower values are ignored.
+  gap: 528
   # The biggest stadium area: blocks wide and deep, and blocks in total.
   max-size: 512
   max-volume: 8000000
