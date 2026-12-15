@@ -989,7 +989,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
             String subtitle = args.length > teamArg + 1
                     ? "Scored by " + args[teamArg + 1] + " (added by " + official.getName() + ")"
                     : "Added by " + official.getName();
-            scoreGoalWithSubtitle(match, team, subtitle, false, args.length > teamArg + 1 ? args[teamArg + 1] : null);
+            scoreGoalWithSubtitle(match, team, subtitle, false, args.length > teamArg + 1 ? args[teamArg + 1] : null, false);
             return;
         }
         String scorer = args.length > teamArg + 1 ? args[teamArg + 1] : lastScorerName(match);
@@ -1019,12 +1019,13 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
 
     /** Adds the goal, shows the title and starts the 5 second freeze. */
     private void scoreGoal(Match match, Team team, String scorer) {
-        scoreGoalWithSubtitle(match, team, "Scored by " + scorer, false, scorer);
+        scoreGoalWithSubtitle(match, team, "Scored by " + scorer, false, scorer, true);
     }
 
     /** As scoreGoal, but with the exact text for the goal title's subtitle (referees' goals say who added them). */
     /** As above; an own goal shows "Own Goal!" as the headline instead of "Goal!". scorerName (may be null) goes in the overview. */
-    private void scoreGoalWithSubtitle(Match match, Team team, String subtitleText, boolean ownGoal, String scorerName) {
+    private void scoreGoalWithSubtitle(Match match, Team team, String subtitleText, boolean ownGoal, String scorerName,
+                                       boolean countdown) {
         if (match.phase == Match.Phase.COUNTDOWN) return;
         match.addGoal(team);
         match.logGoal(team, scorerName, ownGoal);
@@ -1048,7 +1049,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
             endMatch(match, "Golden goal! " + (match.redScore > match.blueScore ? "Red" : "Blue") + " team wins!");
             return;
         }
-        beginCountdown(match, Match.CountdownType.GOAL, match.phase);
+        if (countdown) beginCountdown(match, Match.CountdownType.GOAL, match.phase); // not for referee-added goals
     }
 
     /** Detects the ball entering a goal area of the match's stadium. */
@@ -1074,7 +1075,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
                     boolean ownGoal = match.lastKicker != null && match.contains(match.lastKicker)
                             && match.teamOf(match.lastKicker) == defending;
                     if (ownGoal) {
-                        scoreGoalWithSubtitle(match, scoring, "Own goal by " + lastScorerName(match), true, lastScorerName(match));
+                        scoreGoalWithSubtitle(match, scoring, "Own goal by " + lastScorerName(match), true, lastScorerName(match), true);
                     } else {
                         scoreGoal(match, scoring, lastScorerName(match));
                     }
