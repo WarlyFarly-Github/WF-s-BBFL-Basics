@@ -28,19 +28,25 @@ import java.util.UUID;
 final class SmashStadiums implements CommandExecutor, TabCompleter {
 
     private static final List<String> SUBCOMMANDS =
-            List.of("create", "delete", "list", "info", "edit", "confirm", "bounds", "wallpoint1", "wallpoint2", "wallheight", "wallfront");
+            List.of("create", "delete", "list", "info", "edit", "confirm", "bounds", "wallpoint1", "wallpoint2", "wallheight", "wallfront", "stadiumpos1", "stadiumpos2", "submit", "approve", "accept", "reject", "pending", "move");
     private static final List<String> BOUNDS_ACTIONS = List.of("addpoint", "removepoint", "clear");
     private static final double VIEW_DISTANCE = 48;
 
     private final JavaPlugin plugin;
     private final File file;
+    private final ArenaReview reviews;
+    private final StadiumWorld stadiumWorld;
+    private static final List<String> REVIEW_SUBCOMMANDS = List.of("approve", "accept", "reject", "pending", "info", "list", "move", "stadiumpos1", "stadiumpos2");
     private final Map<String, SmashStadium> stadiums = new LinkedHashMap<>();
     private final Map<UUID, String> lastEdited = new HashMap<>();
 
-    SmashStadiums(JavaPlugin plugin) {
+    SmashStadiums(JavaPlugin plugin, StadiumWorld stadiumWorld) {
         this.plugin = plugin;
+        this.stadiumWorld = stadiumWorld;
         this.file = new File(plugin.getDataFolder(), "smashstadiums.yml");
+        this.reviews = new ArenaReview(plugin, "Smash", "smashstadium");
         load();
+        stadiumWorld.register("Smash", stadiums::values);
         Bukkit.getScheduler().runTaskTimer(plugin, this::showParticles, 20L, 10L);
     }
 
@@ -60,12 +66,13 @@ final class SmashStadiums implements CommandExecutor, TabCompleter {
             sender.sendMessage(Component.text("Only players can use this command.", NamedTextColor.RED));
             return true;
         }
-        if (!player.hasPermission("wfsbbfl.smashstadium")) {
+        boolean reviewing = args.length > 0 && ArenaReview.isReviewer(player) && REVIEW_SUBCOMMANDS.contains(args[0].toLowerCase());
+        if (!player.hasPermission("wfsbbfl.smashstadium") && !reviewing) {
             error(player, "Only operators can use /smashstadium.");
             return true;
         }
         if (args.length == 0 || !SUBCOMMANDS.contains(args[0].toLowerCase())) {
-            error(player, "Usage: /smashstadium <create|delete|list|info|edit|confirm|bounds|wallpoint1|wallpoint2|wallheight|wallfront> ...");
+            error(player, "Usage: /smashstadium <create|delete|list|info|edit|confirm|bounds|wallpoint1|wallpoint2|wallheight|wallfront|stadiumpos1|stadiumpos2|submit|approve|accept|reject|pending|move> ...");
             return true;
         }
         switch (args[0].toLowerCase()) {
@@ -79,6 +86,14 @@ final class SmashStadiums implements CommandExecutor, TabCompleter {
             case "wallpoint1", "wallpoint2" -> wallPoint(player, args);
             case "wallheight" -> wallHeight(player, args);
             case "wallfront" -> wallFront(player, args);
+            case "submit" -> submit(player, args);
+            case "approve" -> approve(player, args);
+            case "reject" -> reject(player, args);
+            case "pending" -> pending(player);
+            case "stadiumpos1" -> setStadiumPos(player, args, 1);
+            case "stadiumpos2" -> setStadiumPos(player, args, 2);
+            case "accept" -> approve(player, args);
+            case "move" -> move(player, args);
             default -> { }
         }
         return true;
@@ -99,17 +114,26 @@ final class SmashStadiums implements CommandExecutor, TabCompleter {
         }
         SmashStadium stadium = new SmashStadium(args[1]);
         stadiums.put(args[1].toLowerCase(), stadium);
+        stadium.review.owner = player.getUniqueId();
         startEditing(player, stadium);
         save();
         player.sendMessage(Component.text("Created smash stadium " + stadium.name + ". It needs bounds (/smashstadium bounds "
                 + stadium.name + " addpoint), wallpoint1, wallpoint2 and wallheight. Use /smashstadium confirm "
                 + stadium.name + " when you are done.", NamedTextColor.GREEN));
+        player.sendMessage(Component.text("You also have to mark the area to copy to the Stadium World: stand in two opposite corners "
+                + "of a box around everything and use /smashstadium stadiumpos1 " + stadium.name + " and /smashstadium stadiumpos2 "
+                + stadium.name + ".", NamedTextColor.YELLOW));
     }
 
     private void delete(Player player, String[] args) {
         SmashStadium stadium = named(player, args, "delete");
         if (stadium == null) return;
+        if (stadium.region.busy) {
+            error(player, stadium.name + " is being copied to the Stadium World right now. Try again in a moment.");
+            return;
+        }
         stadiums.remove(stadium.name.toLowerCase());
+        stadiumWorld.release(stadium); // its place in the Stadium World is wiped and can be used again
         lastEdited.values().removeIf(name -> name.equalsIgnoreCase(stadium.name));
         save();
         player.sendMessage(Component.text("Deleted smash stadium " + stadium.name + ".", NamedTextColor.YELLOW));
@@ -123,7 +147,7 @@ final class SmashStadiums implements CommandExecutor, TabCompleter {
         }
         player.sendMessage(Component.text("Smash stadiums:", NamedTextColor.GOLD));
         for (SmashStadium stadium : stadiums.values()) {
-            player.sendMessage(Component.text(" - " + stadium.name + (stadium.isComplete() ? "" : " (unfinished)"),
+            player.sendMessage(Component.text(" - " + stadium.name + (stadium.isComplete() ? "" : " (unfinished)") + (stadium.isApproved() ? "" : " [" + stadium.review.status.label + "]"),
                     stadium.isComplete() ? NamedTextColor.GREEN : NamedTextColor.RED));
         }
     }
@@ -132,11 +156,17 @@ final class SmashStadiums implements CommandExecutor, TabCompleter {
         SmashStadium stadium = named(player, args, "info");
         if (stadium == null) return;
         player.sendMessage(Component.text("Smash stadium " + stadium.name, NamedTextColor.GOLD));
+        line(player, "Review", stadium.review.status.label
+                + (stadium.review.reviewerName != null && stadium.isApproved() ? " by " + stadium.review.reviewerName : ""));
+        if (stadium.review.status == Stadium.Approval.REJECTED && stadium.review.note != null) {
+            line(player, "Reviewer's note", stadium.review.note);
+        }
         line(player, "Bounds", stadium.hasBounds() ? stadium.bounds.size() + " points" : null);
         line(player, "Wall point 1", stadium.wall1 == null ? null : describe(stadium.wall1));
         line(player, "Wall point 2", stadium.wall2 == null ? null : describe(stadium.wall2));
         line(player, "Wall height", stadium.wallHeight > 0 ? stadium.wallHeight + " blocks" : null);
         if (stadium.hasWallPoints()) line(player, "Wall front faces", stadium.frontCompass());
+        for (Component areaLine : stadiumWorld.infoLines(stadium)) player.sendMessage(areaLine);
         List<String> missing = stadium.missingParts();
         line(player, "Status", stadium.confirmed ? "confirmed (locked)" : "editing (particles shown)");
         line(player, "Ready to play", missing.isEmpty() ? "yes" : null);
@@ -239,12 +269,17 @@ final class SmashStadiums implements CommandExecutor, TabCompleter {
 
     /** Refuses (and explains) if the arena is confirmed; otherwise remembers it as the one being worked on. */
     private boolean requireEditable(Player player, SmashStadium stadium) {
-        if (stadium.confirmed) {
+        if (stadium.region.busy) {
+            error(player, stadium.name + " is being copied to the Stadium World right now. Try again in a moment.");
+            return false;
+        }
+        if (stadium.confirmed || stadium.region.active) {
             error(player, stadium.name + " is confirmed and locked. Use /smashstadium edit " + stadium.name
                     + " to change it.");
             return false;
         }
         startEditing(player, stadium);
+        reviews.reset(stadium.review); // safety net: changing an approved stadium sends it back for review
         return true;
     }
 
@@ -268,7 +303,7 @@ final class SmashStadiums implements CommandExecutor, TabCompleter {
             error(player, stadium.name + " is already confirmed.");
             return;
         }
-        List<String> missing = stadium.missingParts();
+        List<String> missing = needed(stadium);
         if (!missing.isEmpty()) {
             error(player, stadium.name + " isn't finished yet. Still missing: " + String.join(", ", missing) + ".");
             return;
@@ -277,6 +312,8 @@ final class SmashStadiums implements CommandExecutor, TabCompleter {
         save();
         player.sendMessage(Component.text("Confirmed " + stadium.name + ". The particles are gone and it is locked. "
                 + "Use /smashstadium edit " + stadium.name + " to change it again.", NamedTextColor.GREEN));
+        player.sendMessage(Component.text("Try it out with /testmatch smash " + stadium.name + ". When you're happy with it, use /smashstadium submit "
+                + stadium.name + " so a reviewer can approve it for everyone.", NamedTextColor.YELLOW));
     }
 
     /** /smashstadium edit [name]: unlocks the arena and brings the particles back. */
@@ -287,11 +324,29 @@ final class SmashStadiums implements CommandExecutor, TabCompleter {
             error(player, "You are already editing " + stadium.name + ".");
             return;
         }
+        boolean wasMoved = stadium.region.active;
+        String cannotReturn = stadiumWorld.unmove(stadium, this::save); // its points go back to the build world
+        if (cannotReturn != null) {
+            error(player, cannotReturn);
+            return;
+        }
         startEditing(player, stadium); // locks whatever this player was editing before
+        boolean wasReviewed = stadium.review.status != Stadium.Approval.DRAFT;
         stadium.confirmed = false;
+        reviews.reset(stadium.review);
         save();
         player.sendMessage(Component.text("Editing " + stadium.name + ". The particles are back; use /smashstadium confirm "
                 + "when you are done.", NamedTextColor.GREEN));
+        if (wasMoved) {
+            player.sendMessage(Component.text("It was in the Stadium World. Its points are back in the world you built it in; edit your "
+                    + "original build there. When it is accepted again it is copied to the Stadium World again, replacing the old copy.",
+                    NamedTextColor.YELLOW));
+        }
+        if (wasReviewed) {
+            player.sendMessage(Component.text(stadium.name + " is no longer approved and can't be used in games until you "
+                    + "/smashstadium confirm and /smashstadium submit it again. You can still try it with /testmatch smash " + stadium.name + ".",
+                    NamedTextColor.YELLOW));
+        }
     }
 
     private static final Map<String, double[]> DIRECTIONS = Map.of(
@@ -371,18 +426,100 @@ final class SmashStadiums implements CommandExecutor, TabCompleter {
         return l.getBlockX() + ", " + l.getBlockY() + ", " + l.getBlockZ();
     }
 
+    // ------------------------------------------------------------------ review (approval) and testing
+
+    /** /smashstadium submit [name]: asks the reviewers to look at a finished, confirmed stadium. */
+    private void submit(Player player, String[] args) {
+        SmashStadium stadium = namedOrLast(player, args, "submit");
+        if (stadium == null) return;
+        reviews.submit(player, stadium.name, stadium.review, stadium.confirmed, needed(stadium), this::save);
+    }
+
+    /** /smashstadium approve <name>: lets everyone play it. */
+    private void approve(Player player, String[] args) {
+        SmashStadium stadium = named(player, args, "approve");
+        if (stadium == null) return;
+        boolean wasApproved = stadium.isApproved();
+        reviews.approve(player, stadium.name, stadium.review, stadium.confirmed, needed(stadium), this::save);
+        // An accepted stadium always lives in the Stadium World: copy it there now.
+        if (!wasApproved && stadium.isApproved()) stadiumWorld.afterApproval(player, stadium, this::save);
+    }
+
+    /** /smashstadium reject <name> [reason]: sends it back (also takes an approved stadium out of games). */
+    private void reject(Player player, String[] args) {
+        SmashStadium stadium = named(player, args, "reject");
+        if (stadium == null) return;
+        reviews.reject(player, stadium.name, stadium.review, reviews.reviewParseNote(args), this::save);
+    }
+
+    /** /smashstadium pending: the stadiums of this type waiting for a reviewer. */
+    private void pending(Player player) {
+        if (!ArenaReview.isReviewer(player)) {
+            error(player, "Only stadium reviewers can do that.");
+            return;
+        }
+        List<String> names = pendingNames();
+        if (names.isEmpty()) {
+            player.sendMessage(Component.text("No Smash stadiums are waiting for review.", NamedTextColor.YELLOW));
+            return;
+        }
+        player.sendMessage(Component.text("Smash stadiums waiting for review:", NamedTextColor.GOLD));
+        for (String name : names) {
+            player.sendMessage(Component.text(" - " + name + "  (/testmatch smash " + name + ", then /smashstadium approve or reject)",
+                    NamedTextColor.WHITE));
+        }
+    }
+
+    /** Names of the stadiums waiting for review (for /stadium pending). */
+    List<String> pendingNames() {
+        return stadiums.values().stream().filter(s -> s.review.status == Stadium.Approval.PENDING).map(s -> s.name).toList();
+    }
+
+    /** Who may run /testmatch smash on a stadium: its creator, anyone allowed to edit these, and reviewers. */
+    boolean canTest(Player player, SmashStadium stadium) {
+        return reviews.canTest(player, stadium.review.owner, "wfsbbfl.smashstadium");
+    }
+
+    // ------------------------------------------------------------------ the Stadium World
+
+    /** Everything still needed before confirming, submitting or accepting: the stadium itself and its stadium area. */
+    private List<String> needed(SmashStadium stadium) {
+        List<String> missing = new ArrayList<>(stadium.missingParts());
+        missing.addAll(stadiumWorld.problems(stadium));
+        return missing;
+    }
+
+    /** /smashstadium stadiumpos1|stadiumpos2 [name]: one corner of the box that is copied to the Stadium World. */
+    private void setStadiumPos(Player player, String[] args, int which) {
+        SmashStadium stadium = namedOrLast(player, args, "stadiumpos" + which);
+        if (stadium == null) return;
+        stadiumWorld.setPos(player, stadium, which, this::save);
+    }
+
+    /** /smashstadium move <name|all>: reviewers and admins copy approved stadiums into the Stadium World. */
+    private void move(Player player, String[] args) {
+        if (args.length >= 2 && args[1].equalsIgnoreCase("all")) {
+            stadiumWorld.handleMoveAll(player, stadiums.values(), this::save);
+            return;
+        }
+        SmashStadium stadium = named(player, args, "move");
+        if (stadium == null) return;
+        stadiumWorld.handleMove(player, stadium, this::save);
+    }
+
     private void error(Player player, String message) {
         player.sendMessage(Component.text(message, NamedTextColor.RED));
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (!sender.hasPermission("wfsbbfl.smashstadium")) return List.of();
+        if (!sender.hasPermission("wfsbbfl.smashstadium") && !(sender instanceof Player reviewer && ArenaReview.isReviewer(reviewer))) return List.of();
         String prefix = args[args.length - 1].toLowerCase();
         List<String> options = new ArrayList<>();
         if (args.length == 1) options.addAll(SUBCOMMANDS);
         else if (args.length == 2 && !args[0].equalsIgnoreCase("create") && !args[0].equalsIgnoreCase("list")) {
             stadiums.values().forEach(s -> options.add(s.name));
+            if (args[0].equalsIgnoreCase("move")) options.add("all");
         } else if (args.length == 3 && args[0].equalsIgnoreCase("bounds")) options.addAll(BOUNDS_ACTIONS);
         return options.stream().filter(o -> o.toLowerCase().startsWith(prefix)).toList();
     }
@@ -471,6 +608,8 @@ final class SmashStadiums implements CommandExecutor, TabCompleter {
             if (stadium.wall2 != null) yaml.set(path + ".wall2", stadium.wall2);
             yaml.set(path + ".wallHeight", stadium.wallHeight);
             yaml.set(path + ".confirmed", stadium.confirmed);
+            stadium.review.write(yaml, path);
+            stadium.region.write(yaml, path);
             yaml.set(path + ".frontSide", stadium.frontSide);
         }
         try {
@@ -483,6 +622,7 @@ final class SmashStadiums implements CommandExecutor, TabCompleter {
 
     private void load() {
         if (!file.exists()) return;
+        BuildWorldSupport.preload(plugin.getLogger(), file); // BuildWorld worlds may not be loaded yet
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
         ConfigurationSection section = yaml.getConfigurationSection("stadiums");
         if (section == null) return;
@@ -503,6 +643,8 @@ final class SmashStadiums implements CommandExecutor, TabCompleter {
             stadium.wall2 = yaml.getLocation(path + ".wall2");
             stadium.wallHeight = yaml.getDouble(path + ".wallHeight", 0);
             stadium.confirmed = yaml.getBoolean(path + ".confirmed", true);
+            stadium.review.read(yaml, path);
+            stadium.region.read(yaml, path);
             stadium.frontSide = yaml.getInt(path + ".frontSide", 1) < 0 ? -1 : 1;
             stadiums.put(name.toLowerCase(), stadium);
         }

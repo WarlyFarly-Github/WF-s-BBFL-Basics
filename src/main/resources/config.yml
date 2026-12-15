@@ -1,6 +1,32 @@
 # WF's BBFL Basics configuration.
 # (Lobby locations set with /setlobby are also stored in this file.)
 
+# BuildWorld compatibility. Stadiums built in BuildWorld worlds keep working: their worlds are loaded before the stadium
+# files are read, and /warp to a stadium loads (or wakes up) its world first.
+buildworld:
+  # BuildWorld unloads a world as soon as it is empty. A stadium's saved locations would then point at a world that no
+  # longer exists (so the ball can't be spawned), so worlds that hold a stadium are kept loaded. BuildWorld itself is unchanged.
+  keep-stadium-worlds-loaded: true
+
+# The Stadium World: a void world that every stadium (football and minigames) is copied into when it is accepted by a
+# reviewer (/stadium accept) or moved by a reviewer or admin (/stadium move <name|all>). Builders mark what is copied with
+# /stadium stadiumpos1 and /stadium stadiumpos2 (two opposite corners of a box); the stadium's goals, centre, spawns and
+# positions are shifted to the copy. Each stadium gets a place of its own, so they never overlap.
+stadium-world:
+  # The world's name. It is created (as a void world) on first start.
+  name: stadium_world
+  # Blocks of empty space kept between stadiums (rounded up to a multiple of 16, at least 16).
+  gap: 32
+  # The biggest stadium area: blocks wide and deep, and blocks in total.
+  max-size: 512
+  max-volume: 8000000
+  # How long copying may take per server tick (5 to 45). Lower is smoother for players, higher is quicker.
+  copy-millis-per-tick: 20
+  # Also copy armor stands, item frames and display entities inside the stadium area.
+  copy-entities: true
+  # Players can't break, place or pour things in the Stadium World unless they have wfsbbfl.stadium.admin.
+  protect: true
+
 # Color Cover (a /challenge): how long a game lasts, in seconds (30 to 1800). Applies from the next game.
 color-cover:
   duration-seconds: 180
@@ -36,6 +62,28 @@ server-invite:
 
   # Posted when a match you invited the server to is cancelled (or ended before kick-off).
   match-cancelled-message: "**{player}** cancelled the match on **{stadium}**. Sorry about that!"
+
+# Stadium reviews: when a builder submits a stadium (/stadium submit), and when a reviewer approves or rejects one,
+# a Discord bot posts a message in one channel.
+#  - bot-token: the token of your bot (Discord Developer Portal > your application > Bot > Reset Token).
+#    Keep it private: anyone with it controls the bot. Leave it empty to turn these messages off.
+#  - channel-id: the channel to post in. Enable Developer Mode in Discord, right-click the channel, Copy Channel ID.
+# The bot must be in your server and be allowed to View Channel and Send Messages in that channel.
+# Changes apply after /bbflbasics reload or a restart.
+stadium-review:
+  bot-token: ""
+  channel-id: ""
+
+  # Optional: the ID of a Discord role to ping when a stadium is submitted (leave empty for no ping).
+  mention-role-id: ""
+
+  # Also post when a stadium is approved or rejected (false = only post new submissions).
+  announce-decisions: true
+
+  # Placeholders: {role} (the ping, if set) {player} (the owner) {builder} (the builder credit) {stadium} {reviewer} {reason}
+  submitted-message: "{role}**{player}** submitted the stadium **{stadium}** for review. Use /stadium pending in game."
+  approved-message: "**{stadium}** by **{builder}** was approved by **{reviewer}** and can now be used in games!"
+  rejected-message: "**{stadium}** by **{builder}** was sent back by **{reviewer}**: {reason}"
 
 # Hot Potato: the ball is a bomb with a hidden fuse. When it goes off, everyone within the blast radius is out.
 hot-potato:

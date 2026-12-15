@@ -4,18 +4,72 @@ import org.bukkit.Location;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.util.function.UnaryOperator;
 
 /**
  * A Hot Potato arena, made with /hpstadium: a polygon (the bounds) that the ball stays inside, and up to five starting
  * positions for each team. The floor is built by hand (ice, normally); nothing here depends on it.
  */
-final class HotPotatoStadium {
+final class HotPotatoStadium implements WorldStadium {
 
     static final int MIN_POINTS = 3;
     static final int MAX_BOUNDS_POINTS = 32;
     static final int MAX_POSITIONS = 5; // starting positions per team: also the most players a team can have here
 
     final String name;
+
+    /** The stadium area and where it was copied to in the Stadium World; see {@link StadiumWorld}. */
+    final Region region = new Region();
+
+    /** Review state: only approved stadiums are picked for games; see {@link Review}. */
+    final Review review = new Review();
+
+    @Override
+    public boolean isApproved() {
+        return review.status == Stadium.Approval.APPROVED;
+    }
+
+    @Override
+    public String stadiumName() {
+        return name;
+    }
+
+    @Override
+    public String kind() {
+        return "Hot Potato";
+    }
+
+    @Override
+    public String command() {
+        return "hpstadium";
+    }
+
+    @Override
+    public Region region() {
+        return region;
+    }
+
+    @Override
+    public UUID ownerId() {
+        return review.owner;
+    }
+
+    @Override
+    public boolean isConfirmed() {
+        return confirmed;
+    }
+
+    @Override
+    public void relocate(UnaryOperator<Location> mapper) {
+        bounds.replaceAll(mapper);
+        for (int i = 0; i < redPositions.length; i++) {
+            if (redPositions[i] != null) redPositions[i] = mapper.apply(redPositions[i]);
+        }
+        for (int i = 0; i < bluePositions.length; i++) {
+            if (bluePositions[i] != null) bluePositions[i] = mapper.apply(bluePositions[i]);
+        }
+    }
     final List<Location> bounds = new ArrayList<>();
     /** Starting positions, position 1 first. A slot is null until it has been set. */
     final Location[] redPositions = new Location[MAX_POSITIONS];
@@ -49,7 +103,8 @@ final class HotPotatoStadium {
         return bounds.size() >= MIN_POINTS && bounds.get(0).getWorld() != null;
     }
 
-    List<String> missingParts() {
+    @Override
+    public List<String> missingParts() {
         List<String> missing = new ArrayList<>();
         if (bounds.size() < MIN_POINTS) {
             missing.add("bounds with at least " + MIN_POINTS + " points (/hpstadium bounds <stadium> addpoint)");

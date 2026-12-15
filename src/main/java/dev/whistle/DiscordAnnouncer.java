@@ -138,6 +138,55 @@ final class DiscordAnnouncer {
         });
     }
 
+    /**
+     * Posts a stadium review message (submitted, approved or rejected) to a Discord channel as a bot. The bot token and
+     * channel ID are set under "stadium-review" in config.yml. The key is the message's name there, e.g.
+     * "submitted-message"; the values fill its {placeholders}. Does nothing if no token or channel is set.
+     */
+    void stadiumReview(String key, Map<String, String> values) {
+        FileConfiguration config = plugin.getConfig();
+        String root = "stadium-review.";
+        String token = config.getString(root + "bot-token", "").trim();
+        String channelId = config.getString(root + "channel-id", "").trim();
+        if (token.isEmpty() || !channelId.matches("\\d{5,25}")) return; // not set up: stay quiet
+        String content = config.getString(root + key, "");
+        if (content.isBlank()) return;
+
+        String roleId = config.getString(root + "mention-role-id", "").trim();
+        boolean mention = roleId.matches("\\d{5,25}");
+        for (Map.Entry<String, String> entry : values.entrySet()) {
+            content = content.replace("{" + entry.getKey() + "}", escapeMarkdown(entry.getValue()));
+        }
+        content = content.replace("{role}", mention ? "<@&" + roleId + "> " : "");
+        if (content.length() > 2000) content = content.substring(0, 2000);
+
+        // Only the configured role may be pinged: a stadium or player name can never trigger @everyone.
+        String allowed = mention ? "{\"roles\":[\"" + roleId + "\"]}" : "{\"parse\":[]}";
+        String body = "{\"content\":\"" + jsonEscape(content) + "\",\"allowed_mentions\":" + allowed + "}";
+        // The token is a secret: it only goes in the Authorization header and is never logged.
+        HttpRequest request = HttpRequest.newBuilder(URI.create("https://discord.com/api/v10/channels/" + channelId + "/messages"))
+                .timeout(Duration.ofSeconds(15))
+                .header("Content-Type", "application/json")
+                .header("Authorization", "Bot " + token)
+                .header("User-Agent", "DiscordBot (WFs_BBFL_Basics, 1.0)")
+                .POST(HttpRequest.BodyPublishers.ofString(body))
+                .build();
+        http.sendAsync(request, HttpResponse.BodyHandlers.discarding()).whenComplete((response, failure) -> {
+            if (failure != null) {
+                plugin.getLogger().log(Level.WARNING, "Could not send the stadium review message to Discord: "
+                        + failure.getClass().getSimpleName());
+            } else if (response.statusCode() / 100 != 2) {
+                String hint = switch (response.statusCode()) {
+                    case 401 -> " - the bot token is wrong";
+                    case 403 -> " - the bot can't see or post in that channel (needs View Channel and Send Messages)";
+                    case 404 -> " - the channel ID is wrong, or the bot isn't in that server";
+                    default -> "";
+                };
+                plugin.getLogger().warning("Discord rejected the stadium review message (HTTP " + response.statusCode() + ")" + hint + ".");
+            }
+        });
+    }
+
     private void error(Player player, String message) {
         player.sendMessage(Component.text(message, NamedTextColor.RED));
     }

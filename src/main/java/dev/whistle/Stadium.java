@@ -11,9 +11,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 
 /** A football stadium: a centre point for the ball and one goal area per team. */
-final class Stadium {
+final class Stadium implements WorldStadium {
 
     static final int GOAL_CORNERS = 4;
     static final double DEFAULT_GOAL_HEIGHT = 3.0;
@@ -21,6 +22,12 @@ final class Stadium {
     static final int POSITIONS_PER_TEAM = 5;
 
     final String name;
+
+    /**
+     * The stadium area (/stadium stadiumpos1 and stadiumpos2) and where it has been copied to in the Stadium World.
+     * Required before a stadium can be confirmed, submitted or accepted; see {@link StadiumWorld}.
+     */
+    final Region region = new Region();
 
     /** Who owns the stadium. Null for stadiums from before owners existed: those can be taken with /stadium claim. */
     UUID owner;
@@ -36,6 +43,33 @@ final class Stadium {
      * (editing) until /stadium confirm; /stadium edit unlocks them again.
      */
     boolean confirmed;
+
+    /**
+     * Where the stadium is in the review process. Only APPROVED stadiums can be used in games by other players;
+     * the owner (and invited editors) can still test any finished stadium with /testmatch create.
+     */
+    enum Approval {
+        DRAFT("draft (not submitted)"),
+        PENDING("waiting for review"),
+        APPROVED("approved"),
+        REJECTED("rejected (needs changes)");
+
+        final String label;
+
+        Approval(String label) {
+            this.label = label;
+        }
+    }
+
+    Approval approval = Approval.DRAFT;
+
+    /** UUID of whoever approved or rejected it last, and the reviewer's note (shown to the owner when rejected). */
+    UUID reviewedBy;
+    String reviewerName;
+    String reviewNote;
+
+    /** The owner hasn't been told about the last review yet (they were offline): they are told when they next join. */
+    boolean resultUnseen;
 
     /** The block shown for this stadium in the stadium chest menu; null means the default player head. */
     Material block;
@@ -74,8 +108,55 @@ final class Stadium {
         }
     }
 
+    @Override
+    public String stadiumName() {
+        return name;
+    }
+
+    @Override
+    public String kind() {
+        return "Football";
+    }
+
+    @Override
+    public String command() {
+        return "stadium";
+    }
+
+    @Override
+    public Region region() {
+        return region;
+    }
+
+    @Override
+    public UUID ownerId() {
+        return owner;
+    }
+
+    @Override
+    public boolean isConfirmed() {
+        return confirmed;
+    }
+
+    /** Moves every location of the stadium through the mapper (used to shift it into the Stadium World and back). */
+    @Override
+    public void relocate(UnaryOperator<Location> mapper) {
+        bounds.replaceAll(mapper);
+        if (stands != null) stands = mapper.apply(stands);
+        if (center != null) center = mapper.apply(center);
+        for (Location[] corners : goals.values()) remap(corners, mapper);
+        for (Location[] spots : positions.values()) remap(spots, mapper);
+    }
+
+    private static void remap(Location[] locations, UnaryOperator<Location> mapper) {
+        for (int i = 0; i < locations.length; i++) {
+            if (locations[i] != null) locations[i] = mapper.apply(locations[i]);
+        }
+    }
+
     /** Everything a stadium needs before it can be used in a match; empty means it is finished. */
-    List<String> missingParts() {
+    @Override
+    public List<String> missingParts() {
         List<String> missing = new ArrayList<>();
         if (!hasCenter()) missing.add("centre point");
         if (!hasStands()) missing.add("stands point (/stadium setstands)");
@@ -93,6 +174,16 @@ final class Stadium {
 
     boolean isComplete() {
         return missingParts().isEmpty();
+    }
+
+    @Override
+    public boolean isApproved() {
+        return approval == Approval.APPROVED;
+    }
+
+    /** Finished AND approved by a reviewer: the only stadiums that quickmatches, duels, training and /match offer. */
+    boolean isUsable() {
+        return isApproved() && isComplete();
     }
 
     boolean hasStands() {

@@ -28,20 +28,26 @@ import java.util.UUID;
 final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
 
     private static final List<String> SUBCOMMANDS =
-            List.of("create", "delete", "list", "info", "setpos", "clearpos", "bounds", "edit", "confirm");
+            List.of("create", "delete", "list", "info", "setpos", "clearpos", "bounds", "edit", "confirm", "stadiumpos1", "stadiumpos2", "submit", "approve", "accept", "reject", "pending", "move");
     private static final List<String> BOUNDS_ACTIONS = List.of("addpoint", "removepoint", "setpoint", "clear");
     private static final List<String> TEAMS = List.of("red", "blue");
     private static final double VIEW_DISTANCE = 64;
 
     private final JavaPlugin plugin;
     private final File file;
+    private final ArenaReview reviews;
+    private final StadiumWorld stadiumWorld;
+    private static final List<String> REVIEW_SUBCOMMANDS = List.of("approve", "accept", "reject", "pending", "info", "list", "move", "stadiumpos1", "stadiumpos2");
     private final Map<String, HotPotatoStadium> stadiums = new LinkedHashMap<>();
     private final Map<UUID, String> lastEdited = new HashMap<>();
 
-    HotPotatoStadiums(JavaPlugin plugin) {
+    HotPotatoStadiums(JavaPlugin plugin, StadiumWorld stadiumWorld) {
         this.plugin = plugin;
+        this.stadiumWorld = stadiumWorld;
         this.file = new File(plugin.getDataFolder(), "hotpotatostadiums.yml");
+        this.reviews = new ArenaReview(plugin, "Hot Potato", "hpstadium");
         load();
+        stadiumWorld.register("Hot Potato", stadiums::values);
         Bukkit.getScheduler().runTaskTimer(plugin, this::showParticles, 20L, 10L);
     }
 
@@ -61,12 +67,13 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
             sender.sendMessage(Component.text("Only players can use this command.", NamedTextColor.RED));
             return true;
         }
-        if (!player.hasPermission("wfsbbfl.hpstadium")) {
+        boolean reviewing = args.length > 0 && ArenaReview.isReviewer(player) && REVIEW_SUBCOMMANDS.contains(args[0].toLowerCase());
+        if (!player.hasPermission("wfsbbfl.hpstadium") && !reviewing) {
             error(player, "Only operators can use /hpstadium.");
             return true;
         }
         if (args.length == 0 || !SUBCOMMANDS.contains(args[0].toLowerCase())) {
-            error(player, "Usage: /hpstadium <create|delete|list|info|setpos|clearpos|bounds|edit|confirm> ...");
+            error(player, "Usage: /hpstadium <create|delete|list|info|setpos|clearpos|bounds|edit|confirm|stadiumpos1|stadiumpos2|submit|approve|accept|reject|pending|move> ...");
             return true;
         }
         switch (args[0].toLowerCase()) {
@@ -79,6 +86,14 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
             case "bounds" -> bounds(player, args);
             case "edit" -> edit(player, args);
             case "confirm" -> confirm(player, args);
+            case "submit" -> submit(player, args);
+            case "approve" -> approve(player, args);
+            case "reject" -> reject(player, args);
+            case "pending" -> pending(player);
+            case "stadiumpos1" -> setStadiumPos(player, args, 1);
+            case "stadiumpos2" -> setStadiumPos(player, args, 2);
+            case "accept" -> approve(player, args);
+            case "move" -> move(player, args);
             default -> { }
         }
         return true;
@@ -99,6 +114,7 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
         }
         HotPotatoStadium stadium = new HotPotatoStadium(args[1]);
         stadiums.put(args[1].toLowerCase(), stadium);
+        stadium.review.owner = player.getUniqueId();
         startEditing(player, stadium);
         save();
         player.sendMessage(Component.text("Created Hot Potato stadium " + stadium.name + ". Stand on the floor at each corner "
@@ -106,12 +122,20 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
                 + "Then stand where each player starts and use /hpstadium setpos " + stadium.name + " <red|blue> <1-5> "
                 + "(one position per player, up to 5 per team). Build the floor yourself: ice makes the ball slide. "
                 + "Use /hpstadium confirm " + stadium.name + " when you are done.", NamedTextColor.GREEN));
+        player.sendMessage(Component.text("You also have to mark the area to copy to the Stadium World: stand in two opposite corners "
+                + "of a box around everything and use /hpstadium stadiumpos1 " + stadium.name + " and /hpstadium stadiumpos2 "
+                + stadium.name + ".", NamedTextColor.YELLOW));
     }
 
     private void delete(Player player, String[] args) {
         HotPotatoStadium stadium = named(player, args, "delete");
         if (stadium == null) return;
+        if (stadium.region.busy) {
+            error(player, stadium.name + " is being copied to the Stadium World right now. Try again in a moment.");
+            return;
+        }
         stadiums.remove(stadium.name.toLowerCase());
+        stadiumWorld.release(stadium); // its place in the Stadium World is wiped and can be used again
         lastEdited.values().removeIf(name -> name.equalsIgnoreCase(stadium.name));
         save();
         player.sendMessage(Component.text("Deleted Hot Potato stadium " + stadium.name + ".", NamedTextColor.YELLOW));
@@ -125,7 +149,7 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
         }
         player.sendMessage(Component.text("Hot Potato stadiums:", NamedTextColor.GOLD));
         for (HotPotatoStadium stadium : stadiums.values()) {
-            player.sendMessage(Component.text(" - " + stadium.name + (stadium.isComplete() ? "" : " (unfinished)"),
+            player.sendMessage(Component.text(" - " + stadium.name + (stadium.isComplete() ? "" : " (unfinished)") + (stadium.isApproved() ? "" : " [" + stadium.review.status.label + "]"),
                     stadium.isComplete() ? NamedTextColor.GREEN : NamedTextColor.RED));
         }
     }
@@ -134,6 +158,11 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
         HotPotatoStadium stadium = named(player, args, "info");
         if (stadium == null) return;
         player.sendMessage(Component.text("Hot Potato stadium " + stadium.name, NamedTextColor.GOLD));
+        line(player, "Review", stadium.review.status.label
+                + (stadium.review.reviewerName != null && stadium.isApproved() ? " by " + stadium.review.reviewerName : ""));
+        if (stadium.review.status == Stadium.Approval.REJECTED && stadium.review.note != null) {
+            line(player, "Reviewer's note", stadium.review.note);
+        }
         for (Match.Team team : Match.Team.values()) {
             StringBuilder positions = new StringBuilder();
             Location[] slots = stadium.slots(team);
@@ -150,6 +179,7 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
                 : Component.text(stadium.bounds.size() + " points" + (stadium.hasBounds()
                                 ? " (" + stadium.boxWidth() + " x " + stadium.boxDepth() + " blocks across)" : " (needs at least 3)"),
                         stadium.hasBounds() ? NamedTextColor.GREEN : NamedTextColor.RED)));
+        for (Component areaLine : stadiumWorld.infoLines(stadium)) player.sendMessage(areaLine);
         List<String> missing = stadium.missingParts();
         line(player, "Status", stadium.confirmed ? "confirmed (locked)" : "editing (particles shown)");
         line(player, "Ready to play", missing.isEmpty() ? "yes" : null);
@@ -319,11 +349,16 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
 
     /** Refuses (and explains) if the arena is confirmed; otherwise remembers it as the one being worked on. */
     private boolean requireEditable(Player player, HotPotatoStadium stadium) {
-        if (stadium.confirmed) {
+        if (stadium.region.busy) {
+            error(player, stadium.name + " is being copied to the Stadium World right now. Try again in a moment.");
+            return false;
+        }
+        if (stadium.confirmed || stadium.region.active) {
             error(player, stadium.name + " is confirmed and locked. Use /hpstadium edit " + stadium.name + " to change it.");
             return false;
         }
         startEditing(player, stadium);
+        reviews.reset(stadium.review); // safety net: changing an approved stadium sends it back for review
         return true;
     }
 
@@ -347,7 +382,7 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
             error(player, stadium.name + " is already confirmed.");
             return;
         }
-        List<String> missing = stadium.missingParts();
+        List<String> missing = needed(stadium);
         if (!missing.isEmpty()) {
             error(player, stadium.name + " isn't finished yet. Still missing: " + String.join(", ", missing) + ".");
             return;
@@ -356,6 +391,8 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
         save();
         player.sendMessage(Component.text("Confirmed " + stadium.name + ". The particles are gone and it is locked. "
                 + "Use /hpstadium edit " + stadium.name + " to change it again.", NamedTextColor.GREEN));
+        player.sendMessage(Component.text("Try it out with /testmatch hotpotato " + stadium.name + ". When you're happy with it, use /hpstadium submit "
+                + stadium.name + " so a reviewer can approve it for everyone.", NamedTextColor.YELLOW));
     }
 
     /** /hpstadium edit [name]: unlocks the arena and brings the particles back. */
@@ -366,11 +403,29 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
             error(player, "You are already editing " + stadium.name + ".");
             return;
         }
+        boolean wasMoved = stadium.region.active;
+        String cannotReturn = stadiumWorld.unmove(stadium, this::save); // its points go back to the build world
+        if (cannotReturn != null) {
+            error(player, cannotReturn);
+            return;
+        }
         startEditing(player, stadium); // locks whatever this player was editing before
+        boolean wasReviewed = stadium.review.status != Stadium.Approval.DRAFT;
         stadium.confirmed = false;
+        reviews.reset(stadium.review);
         save();
         player.sendMessage(Component.text("Editing " + stadium.name + ". The particles are back; use /hpstadium confirm "
                 + "when you are done.", NamedTextColor.GREEN));
+        if (wasMoved) {
+            player.sendMessage(Component.text("It was in the Stadium World. Its points are back in the world you built it in; edit your "
+                    + "original build there. When it is accepted again it is copied to the Stadium World again, replacing the old copy.",
+                    NamedTextColor.YELLOW));
+        }
+        if (wasReviewed) {
+            player.sendMessage(Component.text(stadium.name + " is no longer approved and can't be used in games until you "
+                    + "/hpstadium confirm and /hpstadium submit it again. You can still try it with /testmatch hotpotato " + stadium.name + ".",
+                    NamedTextColor.YELLOW));
+        }
     }
 
     /** The named arena, or the one this player last worked on if no name is given. */
@@ -406,18 +461,100 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
         return l.getBlockX() + ", " + l.getBlockY() + ", " + l.getBlockZ();
     }
 
+    // ------------------------------------------------------------------ review (approval) and testing
+
+    /** /hpstadium submit [name]: asks the reviewers to look at a finished, confirmed stadium. */
+    private void submit(Player player, String[] args) {
+        HotPotatoStadium stadium = namedOrLast(player, args, "submit");
+        if (stadium == null) return;
+        reviews.submit(player, stadium.name, stadium.review, stadium.confirmed, needed(stadium), this::save);
+    }
+
+    /** /hpstadium approve <name>: lets everyone play it. */
+    private void approve(Player player, String[] args) {
+        HotPotatoStadium stadium = named(player, args, "approve");
+        if (stadium == null) return;
+        boolean wasApproved = stadium.isApproved();
+        reviews.approve(player, stadium.name, stadium.review, stadium.confirmed, needed(stadium), this::save);
+        // An accepted stadium always lives in the Stadium World: copy it there now.
+        if (!wasApproved && stadium.isApproved()) stadiumWorld.afterApproval(player, stadium, this::save);
+    }
+
+    /** /hpstadium reject <name> [reason]: sends it back (also takes an approved stadium out of games). */
+    private void reject(Player player, String[] args) {
+        HotPotatoStadium stadium = named(player, args, "reject");
+        if (stadium == null) return;
+        reviews.reject(player, stadium.name, stadium.review, reviews.reviewParseNote(args), this::save);
+    }
+
+    /** /hpstadium pending: the stadiums of this type waiting for a reviewer. */
+    private void pending(Player player) {
+        if (!ArenaReview.isReviewer(player)) {
+            error(player, "Only stadium reviewers can do that.");
+            return;
+        }
+        List<String> names = pendingNames();
+        if (names.isEmpty()) {
+            player.sendMessage(Component.text("No Hot Potato stadiums are waiting for review.", NamedTextColor.YELLOW));
+            return;
+        }
+        player.sendMessage(Component.text("Hot Potato stadiums waiting for review:", NamedTextColor.GOLD));
+        for (String name : names) {
+            player.sendMessage(Component.text(" - " + name + "  (/testmatch hotpotato " + name + ", then /hpstadium approve or reject)",
+                    NamedTextColor.WHITE));
+        }
+    }
+
+    /** Names of the stadiums waiting for review (for /stadium pending). */
+    List<String> pendingNames() {
+        return stadiums.values().stream().filter(s -> s.review.status == Stadium.Approval.PENDING).map(s -> s.name).toList();
+    }
+
+    /** Who may run /testmatch hotpotato on a stadium: its creator, anyone allowed to edit these, and reviewers. */
+    boolean canTest(Player player, HotPotatoStadium stadium) {
+        return reviews.canTest(player, stadium.review.owner, "wfsbbfl.hpstadium");
+    }
+
+    // ------------------------------------------------------------------ the Stadium World
+
+    /** Everything still needed before confirming, submitting or accepting: the stadium itself and its stadium area. */
+    private List<String> needed(HotPotatoStadium stadium) {
+        List<String> missing = new ArrayList<>(stadium.missingParts());
+        missing.addAll(stadiumWorld.problems(stadium));
+        return missing;
+    }
+
+    /** /hpstadium stadiumpos1|stadiumpos2 [name]: one corner of the box that is copied to the Stadium World. */
+    private void setStadiumPos(Player player, String[] args, int which) {
+        HotPotatoStadium stadium = namedOrLast(player, args, "stadiumpos" + which);
+        if (stadium == null) return;
+        stadiumWorld.setPos(player, stadium, which, this::save);
+    }
+
+    /** /hpstadium move <name|all>: reviewers and admins copy approved stadiums into the Stadium World. */
+    private void move(Player player, String[] args) {
+        if (args.length >= 2 && args[1].equalsIgnoreCase("all")) {
+            stadiumWorld.handleMoveAll(player, stadiums.values(), this::save);
+            return;
+        }
+        HotPotatoStadium stadium = named(player, args, "move");
+        if (stadium == null) return;
+        stadiumWorld.handleMove(player, stadium, this::save);
+    }
+
     private void error(Player player, String message) {
         player.sendMessage(Component.text(message, NamedTextColor.RED));
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (!sender.hasPermission("wfsbbfl.hpstadium")) return List.of();
+        if (!sender.hasPermission("wfsbbfl.hpstadium") && !(sender instanceof Player reviewer && ArenaReview.isReviewer(reviewer))) return List.of();
         String prefix = args[args.length - 1].toLowerCase();
         List<String> options = new ArrayList<>();
         if (args.length == 1) options.addAll(SUBCOMMANDS);
         else if (args.length == 2 && !args[0].equalsIgnoreCase("create") && !args[0].equalsIgnoreCase("list")) {
             stadiums.values().forEach(s -> options.add(s.name));
+            if (args[0].equalsIgnoreCase("move")) options.add("all");
         } else if (args.length == 3 && args[0].equalsIgnoreCase("bounds")) {
             options.addAll(BOUNDS_ACTIONS);
         } else if (args.length == 3 && (args[0].equalsIgnoreCase("setpos") || args[0].equalsIgnoreCase("clearpos"))) {
@@ -496,6 +633,8 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
             }
             for (int i = 0; i < stadium.bounds.size(); i++) yaml.set(path + ".bounds." + (i + 1), stadium.bounds.get(i));
             yaml.set(path + ".confirmed", stadium.confirmed);
+            stadium.review.write(yaml, path);
+            stadium.region.write(yaml, path);
         }
         try {
             plugin.getDataFolder().mkdirs();
@@ -507,6 +646,7 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
 
     private void load() {
         if (!file.exists()) return;
+        BuildWorldSupport.preload(plugin.getLogger(), file); // BuildWorld worlds may not be loaded yet
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
         ConfigurationSection section = yaml.getConfigurationSection("stadiums");
         if (section == null) return;
@@ -524,6 +664,8 @@ final class HotPotatoStadiums implements CommandExecutor, TabCompleter {
                 stadium.bounds.add(point);
             }
             stadium.confirmed = yaml.getBoolean(path + ".confirmed", true);
+            stadium.review.read(yaml, path);
+            stadium.region.read(yaml, path);
             stadiums.put(name.toLowerCase(), stadium);
         }
     }

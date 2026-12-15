@@ -43,7 +43,7 @@ final class Match {
 
     enum CountdownType { START, HALF_TIME, GOAL, GOLDEN_GOAL }
 
-    final UUID host; // null for quickmatches, which have no host
+    UUID host; // null for quickmatches, which have no host; passes to someone else if the host disconnects
     boolean quick;   // quickmatch: one period, no half time
     boolean roulette; // Roulette: a quickmatch where everyone gets a random power every 30 seconds
     boolean duel;    // a duel: a 5 minute 1v1 quickmatch with no red and blue teams (players are shown by name)
@@ -87,6 +87,11 @@ final class Match {
     org.bukkit.util.Vector pausedVelocity; // the ball's velocity when play was paused, given back on resume
     boolean serverInvited; // the whole Discord server was invited to this match, so Discord hears when it is over
     boolean bypass; // created with /match create bypass: may start without players on both teams
+    /**
+     * A /testmatch: a private match a stadium owner (or reviewer) runs on a stadium that may not be approved yet.
+     * No server ping, no league teams, nothing counts for the leaderboards, and it can't be watched from /match watch.
+     */
+    boolean test;
     SulfurCube ball;
     Stadium stadium; // optional: gives the match a centre point and goal areas
     UUID lastKicker; // last match member to hit the ball
@@ -125,14 +130,25 @@ final class Match {
 
     Match(UUID host) {
         this.host = host;
-        this.red.add(host); // the host always starts on Red
         updateBar();
+    }
+
+    /** Whether the host has chosen what they are (a Red or Blue player, or a referee). Hosts start with no role. */
+    boolean hostHasRole() {
+        return host == null || started || contains(host) || referees.contains(host); // once it has started there is nothing left to choose
     }
 
     /** A quickmatch: nobody hosts it, and players are added to teams when it starts. */
     Match() {
         this.host = null;
         this.quick = true;
+        updateBar();
+    }
+
+    /** Marks this as a test match (see {@link #test}); the scoreboard says so. */
+    void setTest() {
+        test = true;
+        bypass = true; // testing alone is the point: no need for players on both teams
         updateBar();
     }
 
@@ -319,8 +335,10 @@ final class Match {
             return;
         }
         // "RED"/"BLUE", or the league team's name and colour once /match team has set one.
-        bar.name(Component.text(teamName(Team.RED).toUpperCase() + " ", teamColor(Team.RED), TextDecoration.BOLD)
+        Component title = Component.text(teamName(Team.RED).toUpperCase() + " ", teamColor(Team.RED), TextDecoration.BOLD)
                 .append(Component.text(redScore + " - " + blueScore, NamedTextColor.WHITE, TextDecoration.BOLD))
-                .append(Component.text(" " + teamName(Team.BLUE).toUpperCase(), teamColor(Team.BLUE), TextDecoration.BOLD)));
+                .append(Component.text(" " + teamName(Team.BLUE).toUpperCase(), teamColor(Team.BLUE), TextDecoration.BOLD));
+        if (test) title = title.append(Component.text("  [TEST MATCH]", NamedTextColor.GRAY, TextDecoration.BOLD));
+        bar.name(title);
     }
 }

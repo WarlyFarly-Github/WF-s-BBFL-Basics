@@ -104,6 +104,11 @@ final class OneBounceManager implements Listener {
         this.celebration = celebration;
     }
 
+    /** True while a game is being played on this stadium (it is only switched to its copy in the Stadium World once the game is over). */
+    boolean stadiumInUse(OneBounceStadium stadium) {
+        return games.stream().anyMatch(g -> g.stadium == stadium);
+    }
+
     boolean isPlaying(UUID id) {
         return byPlayer.containsKey(id);
     }
@@ -139,6 +144,27 @@ final class OneBounceManager implements Listener {
 
     /** With bypass (operators only, from /challenge bypass) the game can start with a single player, to practise. */
     String start(List<Player> players, boolean bypass) {
+        return start(players, bypass, null);
+    }
+
+    /**
+     * /testmatch onebounce <stadium>: the player tries one stadium on their own, whether or not it is approved yet.
+     * Returns a problem, or null once the game has started.
+     */
+    String test(Player player, String stadiumName) {
+        OneBounceStadium stadium = stadiums.get(stadiumName);
+        if (stadium == null || !stadiums.canTest(player, stadium)) return "No One-Bounce stadium of yours called " + stadiumName + ".";
+        if (!stadium.isComplete()) return stadium.name + " isn't finished yet. Still missing: " + String.join(", ", stadium.missingParts()) + ".";
+        return start(List.of(player), true, stadium);
+    }
+
+    /** The finished stadiums this player may try with /testmatch (their own, or any for a reviewer). */
+    List<String> testableNames(Player player) {
+        return stadiums.all().stream().filter(s -> s.isComplete() && stadiums.canTest(player, s)).map(s -> s.name).toList();
+    }
+
+    /** Starts One-Bounce, optionally forced onto one stadium (a test game: it plays even if the stadium isn't approved yet). */
+    private String start(List<Player> players, boolean bypass, OneBounceStadium forced) {
         List<Player> ready = players.stream()
                 .filter(p -> p.isOnline() && !matches.isInMatch(p.getUniqueId()) && !matches.isWatching(p.getUniqueId()))
                 .toList();
@@ -146,7 +172,8 @@ final class OneBounceManager implements Listener {
         if (ready.size() > MAX_PLAYERS) return "One-Bounce can have at most " + MAX_PLAYERS + " players.";
 
         Game game;
-        List<OneBounceStadium> finished = stadiums.all().stream().filter(OneBounceStadium::isComplete).toList();
+        List<OneBounceStadium> finished = forced != null ? List.of(forced)
+                : stadiums.all().stream().filter(OneBounceStadium::isComplete).filter(OneBounceStadium::isApproved).toList();
         if (finished.isEmpty()) {
             Location centre = ready.get(0).getLocation().clone();
             centre.setPitch(0);

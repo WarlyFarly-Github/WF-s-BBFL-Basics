@@ -4,9 +4,11 @@ import org.bukkit.Location;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.util.function.UnaryOperator;
 
 /** A Smash arena: bounds, and a target wall between two points with a height. Made by operators with /smashstadium. */
-final class SmashStadium {
+final class SmashStadium implements WorldStadium {
 
     static final int MAX_BOUNDS_POINTS = 32;
     /**
@@ -24,6 +26,54 @@ final class SmashStadium {
     }
 
     final String name;
+
+    /** The stadium area and where it was copied to in the Stadium World; see {@link StadiumWorld}. */
+    final Region region = new Region();
+
+    /** Review state: only approved stadiums are picked for games; see {@link Review}. */
+    final Review review = new Review();
+
+    @Override
+    public boolean isApproved() {
+        return review.status == Stadium.Approval.APPROVED;
+    }
+
+    @Override
+    public String stadiumName() {
+        return name;
+    }
+
+    @Override
+    public String kind() {
+        return "Smash";
+    }
+
+    @Override
+    public String command() {
+        return "smashstadium";
+    }
+
+    @Override
+    public Region region() {
+        return region;
+    }
+
+    @Override
+    public UUID ownerId() {
+        return review.owner;
+    }
+
+    @Override
+    public boolean isConfirmed() {
+        return confirmed;
+    }
+
+    @Override
+    public void relocate(UnaryOperator<Location> mapper) {
+        bounds.replaceAll(mapper);
+        if (wall1 != null) wall1 = mapper.apply(wall1);
+        if (wall2 != null) wall2 = mapper.apply(wall2);
+    }
     final List<Location> bounds = new ArrayList<>();
     Location wall1;
     Location wall2;
@@ -46,7 +96,8 @@ final class SmashStadium {
     }
 
     /** Everything this arena needs before it can be played; empty means it is finished. */
-    List<String> missingParts() {
+    @Override
+    public List<String> missingParts() {
         List<String> missing = new ArrayList<>();
         if (!hasBounds()) missing.add("bounds (at least 3 points)");
         if (wall1 == null) missing.add("wall point 1");

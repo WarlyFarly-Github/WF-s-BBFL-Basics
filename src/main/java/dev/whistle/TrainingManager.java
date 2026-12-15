@@ -346,7 +346,7 @@ final class TrainingManager implements CommandExecutor, TabCompleter, Listener {
         List<Stadium> available = new ArrayList<>();
         for (String name : stadiums.names()) {
             Stadium stadium = stadiums.get(name);
-            if (stadium != null && stadium.isComplete()) available.add(stadium);
+            if (stadium != null && stadium.isUsable()) available.add(stadium);
         }
         int pages = Math.max(1, (available.size() + PAGE_SIZE - 1) / PAGE_SIZE);
         page = Math.max(1, Math.min(page, pages));
@@ -477,6 +477,10 @@ final class TrainingManager implements CommandExecutor, TabCompleter, Listener {
         }
         if (!stadium.isComplete() || !stadium.hasCenter()) {
             error(player, stadium.name + " isn't finished.");
+            return;
+        }
+        if (!stadium.isApproved()) {
+            error(player, stadium.name + " hasn't been approved yet, so it can't be used for training.");
             return;
         }
         if (!matches.stadiumFree(stadium)) {

@@ -4,12 +4,14 @@ import org.bukkit.Location;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.util.function.UnaryOperator;
 
 /**
  * A Color Cover arena, made with /ccstadium: a polygon (the bounds) that marks the area to be painted, and a spawn
  * point for each team. The floor inside the bounds, around the height of the spawn points, is what the teams fight over.
  */
-final class ColorCoverStadium {
+final class ColorCoverStadium implements WorldStadium {
 
     static final int MIN_POINTS = 3;
     static final int MAX_BOUNDS_POINTS = 32;
@@ -17,6 +19,54 @@ final class ColorCoverStadium {
     static final int MAX_BOX_AREA = 62_500; // 250 x 250
 
     final String name;
+
+    /** The stadium area and where it was copied to in the Stadium World; see {@link StadiumWorld}. */
+    final Region region = new Region();
+
+    /** Review state: only approved stadiums are picked for games; see {@link Review}. */
+    final Review review = new Review();
+
+    @Override
+    public boolean isApproved() {
+        return review.status == Stadium.Approval.APPROVED;
+    }
+
+    @Override
+    public String stadiumName() {
+        return name;
+    }
+
+    @Override
+    public String kind() {
+        return "Color Cover";
+    }
+
+    @Override
+    public String command() {
+        return "ccstadium";
+    }
+
+    @Override
+    public Region region() {
+        return region;
+    }
+
+    @Override
+    public UUID ownerId() {
+        return review.owner;
+    }
+
+    @Override
+    public boolean isConfirmed() {
+        return confirmed;
+    }
+
+    @Override
+    public void relocate(UnaryOperator<Location> mapper) {
+        bounds.replaceAll(mapper);
+        if (redSpawn != null) redSpawn = mapper.apply(redSpawn);
+        if (blueSpawn != null) blueSpawn = mapper.apply(blueSpawn);
+    }
     Location redSpawn;
     Location blueSpawn;
     final List<Location> bounds = new ArrayList<>();
@@ -35,7 +85,8 @@ final class ColorCoverStadium {
         return bounds.size() >= MIN_POINTS && bounds.get(0).getWorld() != null;
     }
 
-    List<String> missingParts() {
+    @Override
+    public List<String> missingParts() {
         List<String> missing = new ArrayList<>();
         if (redSpawn == null || redSpawn.getWorld() == null) missing.add("red spawn (/ccstadium setspawn <stadium> red)");
         if (blueSpawn == null || blueSpawn.getWorld() == null) missing.add("blue spawn (/ccstadium setspawn <stadium> blue)");

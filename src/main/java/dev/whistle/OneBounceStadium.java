@@ -4,18 +4,67 @@ import org.bukkit.Location;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
+import java.util.function.UnaryOperator;
 
 /**
  * A One-Bounce arena: a circle with a middle point (where the ball is) and a radius. Made with /obstadium.
  * It can also have bounds (a polygon, /obstadium bounds); with those, the bounds are the edge of play instead of the circle.
  */
-final class OneBounceStadium {
+final class OneBounceStadium implements WorldStadium {
 
     static final double MIN_RADIUS = 6;
     static final double MAX_RADIUS = 100;
     static final int MAX_BOUNDS_POINTS = 32;
 
     final String name;
+
+    /** The stadium area and where it was copied to in the Stadium World; see {@link StadiumWorld}. */
+    final Region region = new Region();
+
+    /** Review state: only approved stadiums are picked for games; see {@link Review}. */
+    final Review review = new Review();
+
+    @Override
+    public boolean isApproved() {
+        return review.status == Stadium.Approval.APPROVED;
+    }
+
+    @Override
+    public String stadiumName() {
+        return name;
+    }
+
+    @Override
+    public String kind() {
+        return "One-Bounce";
+    }
+
+    @Override
+    public String command() {
+        return "obstadium";
+    }
+
+    @Override
+    public Region region() {
+        return region;
+    }
+
+    @Override
+    public UUID ownerId() {
+        return review.owner;
+    }
+
+    @Override
+    public boolean isConfirmed() {
+        return confirmed;
+    }
+
+    @Override
+    public void relocate(UnaryOperator<Location> mapper) {
+        bounds.replaceAll(mapper);
+        if (ballPos != null) ballPos = mapper.apply(ballPos);
+    }
     Location ballPos;
     double radius; // 0 until set
     /** Optional polygon marking the edge of play. Empty means the circle is the edge. */
@@ -27,7 +76,8 @@ final class OneBounceStadium {
         this.name = name;
     }
 
-    List<String> missingParts() {
+    @Override
+    public List<String> missingParts() {
         List<String> missing = new ArrayList<>();
         if (ballPos == null || ballPos.getWorld() == null) missing.add("ball position (/obstadium setballpos)");
         if (radius <= 0) missing.add("radius (/obstadium setradius)");

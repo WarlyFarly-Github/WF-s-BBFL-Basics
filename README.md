@@ -21,7 +21,8 @@ A Minecraft plugin by **WarlyFarly** providing basic utilities and a football ma
 |---|---|
 | `/whistle` | Obtain the whistle |
 | `/match` | Open the match menu |
-| `/match create` | Create a match |
+| `/match create` | Create a match (you choose Red, Blue or referee first) |
+| `/match role <red/blue/referee>` | Choose what you are in your own match, before kick-off |
 | `/match start` | Start a match |
 | `/match stadium <name>` | Select a stadium |
 | `/match goal` | Manually award a goal |
@@ -31,11 +32,28 @@ A Minecraft plugin by **WarlyFarly** providing basic utilities and a football ma
 | `/stadium delete <name>` | Delete a stadium |
 | `/stadium list` | List stadiums |
 | `/stadium info <name>` | View stadium information |
+| `/stadium stadiumpos1` / `stadiumpos2 [n]` | Mark two opposite corners of the box to copy to the Stadium World (required) |
+| `/stadium accept <n>` | Reviewer: accept a stadium (same as `approve`); it is moved to the Stadium World automatically |
+| `/stadium move <n\|all>` | Reviewer/admin: copy an approved (e.g. pre-existing) stadium to the Stadium World |
+| `/stadium visit <n>` | Go to a stadium, wherever it is |
+| `/stadium world` | Reviewer/admin: go to the Stadium World |
 | `/challenge` | Start a challenge |
 | `/leaderboard` | All-time leaderboards: quickest goal, matches won, goals scored, time played |
 
 
 Additional commands support player invitations and stadium goal configuration.
+
+## Stadium World
+
+A void world (`stadium-world.name`, default `stadium_world`) that every stadium of every type (football, Smash, One-Bounce,
+Color Cover, Hot Potato) lives in once it is accepted.
+
+- Owners must set `stadiumpos1` and `stadiumpos2` before a stadium can be confirmed, submitted or accepted. Every point of the stadium (goals, centre, spawns, positions, bounds) has to be inside that box. The minigame commands (`/smashstadium`, `/obstadium`, `/ccstadium`, `/hpstadium`) have the same `stadiumpos1`, `stadiumpos2`, `accept` and `move`.
+- Accepting a stadium copies everything in the box (blocks, tile entities, armor stands, item frames, displays) to its own place in the Stadium World and shifts all its points there. Places never overlap and keep a gap between them.
+- Pre-existing stadiums: set the area (reviewers can do this for any stadium), then `move <name>` or `move all`.
+- The copy runs a few milliseconds per tick, one stadium at a time. A stadium switches over only when no game is being played on it.
+- Editing a moved stadium brings its points back to your original build; accepting it again replaces the copy.
+- Blocks can't be changed in the Stadium World without `wfsbbfl.stadium.admin` (`stadium-world.protect`).
 
 ## Permissions
 

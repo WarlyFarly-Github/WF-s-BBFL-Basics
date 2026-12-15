@@ -28,19 +28,25 @@ import java.util.UUID;
 final class OneBounceStadiums implements CommandExecutor, TabCompleter {
 
     private static final List<String> SUBCOMMANDS =
-            List.of("create", "delete", "list", "info", "setballpos", "setradius", "bounds", "edit", "confirm");
+            List.of("create", "delete", "list", "info", "setballpos", "setradius", "bounds", "edit", "confirm", "stadiumpos1", "stadiumpos2", "submit", "approve", "accept", "reject", "pending", "move");
     private static final List<String> BOUNDS_ACTIONS = List.of("addpoint", "removepoint", "setpoint", "clear");
     private static final double VIEW_DISTANCE = 64;
 
     private final JavaPlugin plugin;
     private final File file;
+    private final ArenaReview reviews;
+    private final StadiumWorld stadiumWorld;
+    private static final List<String> REVIEW_SUBCOMMANDS = List.of("approve", "accept", "reject", "pending", "info", "list", "move", "stadiumpos1", "stadiumpos2");
     private final Map<String, OneBounceStadium> stadiums = new LinkedHashMap<>();
     private final Map<UUID, String> lastEdited = new HashMap<>();
 
-    OneBounceStadiums(JavaPlugin plugin) {
+    OneBounceStadiums(JavaPlugin plugin, StadiumWorld stadiumWorld) {
         this.plugin = plugin;
+        this.stadiumWorld = stadiumWorld;
         this.file = new File(plugin.getDataFolder(), "onebouncestadiums.yml");
+        this.reviews = new ArenaReview(plugin, "One-Bounce", "obstadium");
         load();
+        stadiumWorld.register("One-Bounce", stadiums::values);
         Bukkit.getScheduler().runTaskTimer(plugin, this::showParticles, 20L, 10L);
     }
 
@@ -60,12 +66,13 @@ final class OneBounceStadiums implements CommandExecutor, TabCompleter {
             sender.sendMessage(Component.text("Only players can use this command.", NamedTextColor.RED));
             return true;
         }
-        if (!player.hasPermission("wfsbbfl.obstadium")) {
+        boolean reviewing = args.length > 0 && ArenaReview.isReviewer(player) && REVIEW_SUBCOMMANDS.contains(args[0].toLowerCase());
+        if (!player.hasPermission("wfsbbfl.obstadium") && !reviewing) {
             error(player, "Only operators can use /obstadium.");
             return true;
         }
         if (args.length == 0 || !SUBCOMMANDS.contains(args[0].toLowerCase())) {
-            error(player, "Usage: /obstadium <create|delete|list|info|setballpos|setradius|bounds|edit|confirm> ...");
+            error(player, "Usage: /obstadium <create|delete|list|info|setballpos|setradius|bounds|edit|confirm|stadiumpos1|stadiumpos2|submit|approve|accept|reject|pending|move> ...");
             return true;
         }
         switch (args[0].toLowerCase()) {
@@ -78,6 +85,14 @@ final class OneBounceStadiums implements CommandExecutor, TabCompleter {
             case "bounds" -> bounds(player, args);
             case "edit" -> edit(player, args);
             case "confirm" -> confirm(player, args);
+            case "submit" -> submit(player, args);
+            case "approve" -> approve(player, args);
+            case "reject" -> reject(player, args);
+            case "pending" -> pending(player);
+            case "stadiumpos1" -> setStadiumPos(player, args, 1);
+            case "stadiumpos2" -> setStadiumPos(player, args, 2);
+            case "accept" -> approve(player, args);
+            case "move" -> move(player, args);
             default -> { }
         }
         return true;
@@ -98,18 +113,27 @@ final class OneBounceStadiums implements CommandExecutor, TabCompleter {
         }
         OneBounceStadium stadium = new OneBounceStadium(args[1]);
         stadiums.put(args[1].toLowerCase(), stadium);
+        stadium.review.owner = player.getUniqueId();
         startEditing(player, stadium);
         save();
         player.sendMessage(Component.text("Created One-Bounce stadium " + stadium.name + ". Stand in the middle and use "
                 + "/obstadium setballpos " + stadium.name + ", then /obstadium setradius " + stadium.name
                 + " <blocks>. Optionally add /obstadium bounds " + stadium.name + " addpoint to shape the edge of play. Use /obstadium confirm "
                 + stadium.name + " when you are done.", NamedTextColor.GREEN));
+        player.sendMessage(Component.text("You also have to mark the area to copy to the Stadium World: stand in two opposite corners "
+                + "of a box around everything and use /obstadium stadiumpos1 " + stadium.name + " and /obstadium stadiumpos2 "
+                + stadium.name + ".", NamedTextColor.YELLOW));
     }
 
     private void delete(Player player, String[] args) {
         OneBounceStadium stadium = named(player, args, "delete");
         if (stadium == null) return;
+        if (stadium.region.busy) {
+            error(player, stadium.name + " is being copied to the Stadium World right now. Try again in a moment.");
+            return;
+        }
         stadiums.remove(stadium.name.toLowerCase());
+        stadiumWorld.release(stadium); // its place in the Stadium World is wiped and can be used again
         lastEdited.values().removeIf(name -> name.equalsIgnoreCase(stadium.name));
         save();
         player.sendMessage(Component.text("Deleted One-Bounce stadium " + stadium.name + ".", NamedTextColor.YELLOW));
@@ -123,7 +147,7 @@ final class OneBounceStadiums implements CommandExecutor, TabCompleter {
         }
         player.sendMessage(Component.text("One-Bounce stadiums:", NamedTextColor.GOLD));
         for (OneBounceStadium stadium : stadiums.values()) {
-            player.sendMessage(Component.text(" - " + stadium.name + (stadium.isComplete() ? "" : " (unfinished)"),
+            player.sendMessage(Component.text(" - " + stadium.name + (stadium.isComplete() ? "" : " (unfinished)") + (stadium.isApproved() ? "" : " [" + stadium.review.status.label + "]"),
                     stadium.isComplete() ? NamedTextColor.GREEN : NamedTextColor.RED));
         }
     }
@@ -132,12 +156,18 @@ final class OneBounceStadiums implements CommandExecutor, TabCompleter {
         OneBounceStadium stadium = named(player, args, "info");
         if (stadium == null) return;
         player.sendMessage(Component.text("One-Bounce stadium " + stadium.name, NamedTextColor.GOLD));
+        line(player, "Review", stadium.review.status.label
+                + (stadium.review.reviewerName != null && stadium.isApproved() ? " by " + stadium.review.reviewerName : ""));
+        if (stadium.review.status == Stadium.Approval.REJECTED && stadium.review.note != null) {
+            line(player, "Reviewer's note", stadium.review.note);
+        }
         line(player, "Ball position", stadium.ballPos == null ? null : describe(stadium.ballPos));
         line(player, "Radius", stadium.radius > 0 ? stadium.radius + " blocks" : null);
         player.sendMessage(Component.text(" - Bounds: ", NamedTextColor.GRAY).append(stadium.bounds.isEmpty()
                 ? Component.text("none (the circle is the edge of play)", NamedTextColor.GREEN)
                 : Component.text(stadium.bounds.size() + " points" + (stadium.hasBounds() ? " (edge of play)" : " (needs at least 3)"),
                         stadium.hasBounds() ? NamedTextColor.GREEN : NamedTextColor.RED)));
+        for (Component areaLine : stadiumWorld.infoLines(stadium)) player.sendMessage(areaLine);
         List<String> missing = stadium.missingParts();
         line(player, "Status", stadium.confirmed ? "confirmed (locked)" : "editing (particles shown)");
         line(player, "Ready to play", missing.isEmpty() ? "yes" : null);
@@ -287,11 +317,16 @@ final class OneBounceStadiums implements CommandExecutor, TabCompleter {
 
     /** Refuses (and explains) if the arena is confirmed; otherwise remembers it as the one being worked on. */
     private boolean requireEditable(Player player, OneBounceStadium stadium) {
-        if (stadium.confirmed) {
+        if (stadium.region.busy) {
+            error(player, stadium.name + " is being copied to the Stadium World right now. Try again in a moment.");
+            return false;
+        }
+        if (stadium.confirmed || stadium.region.active) {
             error(player, stadium.name + " is confirmed and locked. Use /obstadium edit " + stadium.name + " to change it.");
             return false;
         }
         startEditing(player, stadium);
+        reviews.reset(stadium.review); // safety net: changing an approved stadium sends it back for review
         return true;
     }
 
@@ -315,7 +350,7 @@ final class OneBounceStadiums implements CommandExecutor, TabCompleter {
             error(player, stadium.name + " is already confirmed.");
             return;
         }
-        List<String> missing = stadium.missingParts();
+        List<String> missing = needed(stadium);
         if (!missing.isEmpty()) {
             error(player, stadium.name + " isn't finished yet. Still missing: " + String.join(", ", missing) + ".");
             return;
@@ -324,6 +359,8 @@ final class OneBounceStadiums implements CommandExecutor, TabCompleter {
         save();
         player.sendMessage(Component.text("Confirmed " + stadium.name + ". The particles are gone and it is locked. "
                 + "Use /obstadium edit " + stadium.name + " to change it again.", NamedTextColor.GREEN));
+        player.sendMessage(Component.text("Try it out with /testmatch onebounce " + stadium.name + ". When you're happy with it, use /obstadium submit "
+                + stadium.name + " so a reviewer can approve it for everyone.", NamedTextColor.YELLOW));
     }
 
     /** /obstadium edit [name]: unlocks the arena and brings the particles back. */
@@ -334,11 +371,29 @@ final class OneBounceStadiums implements CommandExecutor, TabCompleter {
             error(player, "You are already editing " + stadium.name + ".");
             return;
         }
+        boolean wasMoved = stadium.region.active;
+        String cannotReturn = stadiumWorld.unmove(stadium, this::save); // its points go back to the build world
+        if (cannotReturn != null) {
+            error(player, cannotReturn);
+            return;
+        }
         startEditing(player, stadium); // locks whatever this player was editing before
+        boolean wasReviewed = stadium.review.status != Stadium.Approval.DRAFT;
         stadium.confirmed = false;
+        reviews.reset(stadium.review);
         save();
         player.sendMessage(Component.text("Editing " + stadium.name + ". The particles are back; use /obstadium confirm "
                 + "when you are done.", NamedTextColor.GREEN));
+        if (wasMoved) {
+            player.sendMessage(Component.text("It was in the Stadium World. Its points are back in the world you built it in; edit your "
+                    + "original build there. When it is accepted again it is copied to the Stadium World again, replacing the old copy.",
+                    NamedTextColor.YELLOW));
+        }
+        if (wasReviewed) {
+            player.sendMessage(Component.text(stadium.name + " is no longer approved and can't be used in games until you "
+                    + "/obstadium confirm and /obstadium submit it again. You can still try it with /testmatch onebounce " + stadium.name + ".",
+                    NamedTextColor.YELLOW));
+        }
     }
 
     /** The named arena, or the one this player last worked on if no name is given. */
@@ -374,18 +429,100 @@ final class OneBounceStadiums implements CommandExecutor, TabCompleter {
         return l.getBlockX() + ", " + l.getBlockY() + ", " + l.getBlockZ();
     }
 
+    // ------------------------------------------------------------------ review (approval) and testing
+
+    /** /obstadium submit [name]: asks the reviewers to look at a finished, confirmed stadium. */
+    private void submit(Player player, String[] args) {
+        OneBounceStadium stadium = namedOrLast(player, args, "submit");
+        if (stadium == null) return;
+        reviews.submit(player, stadium.name, stadium.review, stadium.confirmed, needed(stadium), this::save);
+    }
+
+    /** /obstadium approve <name>: lets everyone play it. */
+    private void approve(Player player, String[] args) {
+        OneBounceStadium stadium = named(player, args, "approve");
+        if (stadium == null) return;
+        boolean wasApproved = stadium.isApproved();
+        reviews.approve(player, stadium.name, stadium.review, stadium.confirmed, needed(stadium), this::save);
+        // An accepted stadium always lives in the Stadium World: copy it there now.
+        if (!wasApproved && stadium.isApproved()) stadiumWorld.afterApproval(player, stadium, this::save);
+    }
+
+    /** /obstadium reject <name> [reason]: sends it back (also takes an approved stadium out of games). */
+    private void reject(Player player, String[] args) {
+        OneBounceStadium stadium = named(player, args, "reject");
+        if (stadium == null) return;
+        reviews.reject(player, stadium.name, stadium.review, reviews.reviewParseNote(args), this::save);
+    }
+
+    /** /obstadium pending: the stadiums of this type waiting for a reviewer. */
+    private void pending(Player player) {
+        if (!ArenaReview.isReviewer(player)) {
+            error(player, "Only stadium reviewers can do that.");
+            return;
+        }
+        List<String> names = pendingNames();
+        if (names.isEmpty()) {
+            player.sendMessage(Component.text("No One-Bounce stadiums are waiting for review.", NamedTextColor.YELLOW));
+            return;
+        }
+        player.sendMessage(Component.text("One-Bounce stadiums waiting for review:", NamedTextColor.GOLD));
+        for (String name : names) {
+            player.sendMessage(Component.text(" - " + name + "  (/testmatch onebounce " + name + ", then /obstadium approve or reject)",
+                    NamedTextColor.WHITE));
+        }
+    }
+
+    /** Names of the stadiums waiting for review (for /stadium pending). */
+    List<String> pendingNames() {
+        return stadiums.values().stream().filter(s -> s.review.status == Stadium.Approval.PENDING).map(s -> s.name).toList();
+    }
+
+    /** Who may run /testmatch onebounce on a stadium: its creator, anyone allowed to edit these, and reviewers. */
+    boolean canTest(Player player, OneBounceStadium stadium) {
+        return reviews.canTest(player, stadium.review.owner, "wfsbbfl.obstadium");
+    }
+
+    // ------------------------------------------------------------------ the Stadium World
+
+    /** Everything still needed before confirming, submitting or accepting: the stadium itself and its stadium area. */
+    private List<String> needed(OneBounceStadium stadium) {
+        List<String> missing = new ArrayList<>(stadium.missingParts());
+        missing.addAll(stadiumWorld.problems(stadium));
+        return missing;
+    }
+
+    /** /obstadium stadiumpos1|stadiumpos2 [name]: one corner of the box that is copied to the Stadium World. */
+    private void setStadiumPos(Player player, String[] args, int which) {
+        OneBounceStadium stadium = namedOrLast(player, args, "stadiumpos" + which);
+        if (stadium == null) return;
+        stadiumWorld.setPos(player, stadium, which, this::save);
+    }
+
+    /** /obstadium move <name|all>: reviewers and admins copy approved stadiums into the Stadium World. */
+    private void move(Player player, String[] args) {
+        if (args.length >= 2 && args[1].equalsIgnoreCase("all")) {
+            stadiumWorld.handleMoveAll(player, stadiums.values(), this::save);
+            return;
+        }
+        OneBounceStadium stadium = named(player, args, "move");
+        if (stadium == null) return;
+        stadiumWorld.handleMove(player, stadium, this::save);
+    }
+
     private void error(Player player, String message) {
         player.sendMessage(Component.text(message, NamedTextColor.RED));
     }
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (!sender.hasPermission("wfsbbfl.obstadium")) return List.of();
+        if (!sender.hasPermission("wfsbbfl.obstadium") && !(sender instanceof Player reviewer && ArenaReview.isReviewer(reviewer))) return List.of();
         String prefix = args[args.length - 1].toLowerCase();
         List<String> options = new ArrayList<>();
         if (args.length == 1) options.addAll(SUBCOMMANDS);
         else if (args.length == 2 && !args[0].equalsIgnoreCase("create") && !args[0].equalsIgnoreCase("list")) {
             stadiums.values().forEach(s -> options.add(s.name));
+            if (args[0].equalsIgnoreCase("move")) options.add("all");
         } else if (args.length == 3 && args[0].equalsIgnoreCase("bounds")) {
             options.addAll(BOUNDS_ACTIONS);
         } else if (args.length == 4 && args[0].equalsIgnoreCase("bounds")
@@ -467,6 +604,8 @@ final class OneBounceStadiums implements CommandExecutor, TabCompleter {
             yaml.set(path + ".radius", stadium.radius);
             for (int i = 0; i < stadium.bounds.size(); i++) yaml.set(path + ".bounds." + (i + 1), stadium.bounds.get(i));
             yaml.set(path + ".confirmed", stadium.confirmed);
+            stadium.review.write(yaml, path);
+            stadium.region.write(yaml, path);
         }
         try {
             plugin.getDataFolder().mkdirs();
@@ -478,6 +617,7 @@ final class OneBounceStadiums implements CommandExecutor, TabCompleter {
 
     private void load() {
         if (!file.exists()) return;
+        BuildWorldSupport.preload(plugin.getLogger(), file); // BuildWorld worlds may not be loaded yet
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
         ConfigurationSection section = yaml.getConfigurationSection("stadiums");
         if (section == null) return;
@@ -493,6 +633,8 @@ final class OneBounceStadiums implements CommandExecutor, TabCompleter {
                 stadium.bounds.add(point);
             }
             stadium.confirmed = yaml.getBoolean(path + ".confirmed", true);
+            stadium.review.read(yaml, path);
+            stadium.region.read(yaml, path);
             stadiums.put(name.toLowerCase(), stadium);
         }
     }

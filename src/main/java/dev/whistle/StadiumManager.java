@@ -33,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.regex.Pattern;
 
@@ -41,9 +42,16 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
 
     private static final Pattern VALID_NAME = Pattern.compile("[A-Za-z0-9_-]{1,32}");
     private static final List<String> SUBCOMMANDS =
-            List.of("create", "delete", "list", "info", "setcentre", "setstands", "setgoal", "goalheight", "block", "confirm", "edit", "invite", "uninvite", "claim", "builder", "bounds", "setpos1", "setpos2", "setpos3", "setpos4", "setpos5");
+            List.of("create", "delete", "list", "info", "setcentre", "setstands", "setgoal", "goalheight", "block", "confirm", "edit", "invite", "uninvite", "claim", "builder", "bounds", "setpos1", "setpos2", "setpos3", "setpos4", "setpos5",
+                    "stadiumpos1", "stadiumpos2", "submit", "approve", "accept", "reject", "pending", "move", "visit", "world");
+    /** Subcommands a reviewer may use without having the builder role. */
+    private static final List<String> REVIEW_SUBCOMMANDS =
+            List.of("approve", "accept", "reject", "pending", "info", "move", "stadiumpos1", "stadiumpos2", "visit", "world");
+    private static final String USAGE = "/stadium <create|delete|list|info|setcentre|setstands|setgoal|goalheight|block|confirm|edit|invite|uninvite|claim|builder|bounds|setpos1|setpos2|setpos3|setpos4|setpos5|stadiumpos1|stadiumpos2|submit|approve|accept|reject|pending|move|visit|world>";
 
     private final JavaPlugin plugin;
+    private final DiscordAnnouncer discord;
+    private final StadiumWorld stadiumWorld;
     private final File file;
     private final Map<String, Stadium> stadiums = new LinkedHashMap<>();
 
@@ -54,16 +62,20 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
     private final Map<UUID, String> lastEdited = new HashMap<>();
 
     private static final int MAX_BUILDER_LENGTH = 64;
+    private static final int MAX_NOTE_LENGTH = 200;
     private static final List<String> BOUNDS_ACTIONS = List.of("addpoint", "removepoint", "setpoint");
 
     private static final double PARTICLE_VIEW_DISTANCE = 40.0;
     private static final double PARTICLE_SPACING = 0.5;
     private static final int MAX_POINTS_PER_EDGE = 300;
 
-    StadiumManager(JavaPlugin plugin) {
+    StadiumManager(JavaPlugin plugin, StadiumWorld stadiumWorld) {
         this.plugin = plugin;
+        this.stadiumWorld = stadiumWorld;
+        this.discord = new DiscordAnnouncer(plugin);
         this.file = new File(plugin.getDataFolder(), "stadiums.yml");
         load();
+        stadiumWorld.register("Football", stadiums::values);
         // Outline the goals of unconfirmed stadiums for builders; confirmed stadiums show nothing.
         plugin.getServer().getScheduler().runTaskTimer(plugin, this::showGoalParticles, 20L, 10L);
     }
@@ -89,6 +101,15 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
         return stadiums.values().stream().map(s -> s.name).toList();
     }
 
+    /** Finished, approved stadiums: the only ones games, quickmatches, duels and training may use. */
+    List<Stadium> usable() {
+        return stadiums.values().stream().filter(Stadium::isUsable).toList();
+    }
+
+    List<String> usableNames() {
+        return usable().stream().map(s -> s.name).toList();
+    }
+
     // ------------------------------------------------------------------ commands
 
     /** The "builder" LuckPerms role grants the group.builder permission node. Operators are allowed too. */
@@ -104,14 +125,15 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
         }
         // Players in the Builder's Guide get the practice version of every subcommand except /stadium list.
         if (guide != null && guide.handleStadium(player, args)) return true;
-        // /stadium list is open to everyone; every other subcommand needs the builder role.
-        boolean listOnly = args.length > 0 && args[0].equalsIgnoreCase("list");
-        if (!listOnly && !canBuild(player)) {
-            error(player, "You need the builder role to use /stadium (except /stadium list).");
+        // /stadium list and /stadium visit are open to everyone; every other subcommand needs the builder role.
+        boolean listOnly = args.length > 0 && (args[0].equalsIgnoreCase("list") || args[0].equalsIgnoreCase("visit"));
+        boolean reviewing = args.length > 0 && isReviewer(player) && REVIEW_SUBCOMMANDS.contains(args[0].toLowerCase());
+        if (!listOnly && !reviewing && !canBuild(player)) {
+            error(player, "You need the builder role to use /stadium (except /stadium list and /stadium visit).");
             return true;
         }
         if (args.length == 0) {
-            error(player, "Usage: /stadium <create|delete|list|info|setcentre|setgoal|goalheight|block|confirm|edit|invite|uninvite|claim|builder|bounds|setpos1|setpos2|setpos3|setpos4|setpos5>");
+            error(player, "Usage: " + USAGE);
             return true;
         }
 
@@ -137,7 +159,17 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
             case "setpos3" -> setPosition(player, args, 2);
             case "setpos4" -> setPosition(player, args, 3);
             case "setpos5" -> setPosition(player, args, 4);
-            default -> error(player, "Unknown subcommand. Use /stadium <create|delete|list|info|setcentre|setgoal|goalheight|block|confirm|edit|invite|uninvite|claim|builder|bounds|setpos1|setpos2|setpos3|setpos4|setpos5>");
+            case "submit" -> submit(player, args);
+            case "approve" -> approve(player, args);
+            case "reject" -> reject(player, args);
+            case "pending" -> pending(player);
+            case "stadiumpos1" -> setStadiumPos(player, args, 1);
+            case "stadiumpos2" -> setStadiumPos(player, args, 2);
+            case "accept" -> approve(player, args);
+            case "move" -> move(player, args);
+            case "visit" -> visit(player, args);
+            case "world" -> goToWorld(player);
+            default -> error(player, "Unknown subcommand. Use " + USAGE);
         }
         return true;
     }
@@ -150,7 +182,22 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
             if (practice != null) return practice;
         }
         if (!canBuild(player)) {
-            return args.length == 1 ? filter(List.of("list"), args[0]) : List.of();
+            if (isReviewer(player)) {
+                if (args.length == 1) {
+                    return filter(List.of("list", "pending", "approve", "accept", "reject", "info", "move", "stadiumpos1", "stadiumpos2", "visit", "world"), args[0]);
+                }
+                if (args.length == 2 && args[0].equalsIgnoreCase("move")) {
+                    List<String> options = new ArrayList<>(names());
+                    options.add("all");
+                    return filter(options, args[1]);
+                }
+                if (args.length == 2 && List.of("approve", "accept", "reject", "info", "stadiumpos1", "stadiumpos2", "visit").contains(args[0].toLowerCase())) {
+                    return filter(names(), args[1]);
+                }
+                return List.of();
+            }
+            if (args.length == 1) return filter(List.of("list", "visit"), args[0]);
+            return args.length == 2 && args[0].equalsIgnoreCase("visit") ? filter(names(), args[1]) : List.of();
         }
 
         if (args.length == 1) {
@@ -192,7 +239,13 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
         if (args.length == 2 && sub.equals("claim")) {
             return filter(stadiums.values().stream().filter(s -> s.owner == null).map(s -> s.name).toList(), args[1]);
         }
-        if (args.length == 2 && List.of("delete", "info", "setcentre", "setstands", "confirm", "edit").contains(sub)) {
+        if (args.length == 2 && sub.equals("move")) {
+            List<String> options = new ArrayList<>(names());
+            options.add("all");
+            return filter(options, args[1]);
+        }
+        if (args.length == 2 && List.of("delete", "info", "setcentre", "setstands", "confirm", "edit", "submit", "approve", "accept", "reject",
+                "stadiumpos1", "stadiumpos2", "visit").contains(sub)) {
             return filter(names(), args[1]);
         }
 
@@ -239,6 +292,10 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
             error(player, "Names can only use letters, numbers, - and _ (max 32 characters).");
             return;
         }
+        if (name.equalsIgnoreCase("all")) {
+            error(player, "\"all\" is reserved (/stadium move all). Pick another name.");
+            return;
+        }
         if (get(name) != null) {
             error(player, "A stadium called " + name + " already exists.");
             return;
@@ -250,27 +307,38 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
         save();
         player.sendMessage(Component.text("Created stadium " + name + ". Next: ", NamedTextColor.GREEN)
                 .append(Component.text("/stadium setcentre  and  /stadium setgoal <red|blue> <pos1|pos2|pos3|pos4>", NamedTextColor.YELLOW))
-                .append(Component.text(", plus /stadium bounds and /stadium setpos1 to setpos5 <red|blue>. Finish with /stadium confirm.",
-                        NamedTextColor.GREEN)));
+                .append(Component.text(", plus /stadium bounds and /stadium setpos1 to setpos5 <red|blue>. You also have to mark the area to copy "
+                        + "to the Stadium World with /stadium stadiumpos1 and /stadium stadiumpos2 (two opposite corners of a box around "
+                        + "everything). Finish with /stadium confirm.", NamedTextColor.GREEN)));
     }
 
     private void delete(Player player, String[] args) {
         Stadium stadium = requireStadium(player, args, "delete");
         if (stadium == null || !requireOwner(player, stadium)) return;
+        if (stadium.region.busy) {
+            error(player, stadium.name + " is being copied to the Stadium World right now. Try again in a moment.");
+            return;
+        }
         stadiums.remove(stadium.name.toLowerCase());
+        stadiumWorld.release(stadium); // its place in the Stadium World is wiped and can be used again
         save();
         player.sendMessage(Component.text("Deleted stadium " + stadium.name + ".", NamedTextColor.YELLOW));
     }
 
     private void list(Player player) {
-        if (stadiums.isEmpty()) {
+        List<Stadium> visible = stadiums.values().stream().filter(s -> canSee(player, s)).toList();
+        if (visible.isEmpty()) {
             player.sendMessage(Component.text("There are no stadiums yet. Use /stadium create <name>.", NamedTextColor.YELLOW));
             return;
         }
         player.sendMessage(Component.text("Stadiums:", NamedTextColor.GOLD));
-        for (Stadium stadium : stadiums.values()) {
+        for (Stadium stadium : visible) {
             Component line = Component.text(stadium.name + " - " + builderName(stadium), NamedTextColor.WHITE);
-            String warp = "/warp " + stadium.name; // each stadium has an Essentials warp with the same name
+            if (!stadium.isApproved()) {
+                line = line.append(Component.text(" [" + stadium.approval.label + "]",
+                        stadium.approval == Stadium.Approval.REJECTED ? NamedTextColor.RED : NamedTextColor.YELLOW));
+            }
+            String warp = teleportCommand(stadium); // each stadium has an Essentials warp with the same name
             if (BedrockSupport.isBedrock(player)) {
                 // Bedrock players can't click chat, so show the command to type instead.
                 line = line.append(Component.text(" (" + warp + ")", NamedTextColor.YELLOW));
@@ -344,12 +412,19 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
             player.sendMessage(statusLine("Invited editors", String.join(", ", stadium.editors.values())));
         }
         player.sendMessage(statusLine("Status", stadium.confirmed ? "confirmed (locked)" : "editing (particles shown)"));
+        player.sendMessage(statusLine("Review", stadium.approval.label
+                + (stadium.reviewerName != null && stadium.isApproved() ? " by " + stadium.reviewerName : "")));
+        if (stadium.approval == Stadium.Approval.REJECTED && stadium.reviewNote != null) {
+            player.sendMessage(statusLine("Reviewer's note", stadium.reviewNote));
+        }
         player.sendMessage(statusLine("Menu block", stadium.block == null ? "player head (default)" : stadium.block.name()));
+        for (Component line : stadiumWorld.infoLines(stadium)) player.sendMessage(line);
         int points = stadium.bounds.size();
         player.sendMessage(statusLine("Bounds", points == 0 ? null
                 : points + " point" + (points == 1 ? "" : "s") + (points < 3 ? " (needs at least 3 to make a shape)" : "")));
         List<String> notReady = stadium.missingParts();
-        player.sendMessage(statusLine("Ready for matches", notReady.isEmpty() ? "yes" : null));
+        player.sendMessage(statusLine("Ready for matches", notReady.isEmpty() && stadium.isApproved() ? "yes"
+                : notReady.isEmpty() ? "no - not approved yet (/testmatch create works for you)" : null));
         for (Team team : Team.values()) {
             int set = stadium.positionsSet(team);
             player.sendMessage(statusLine(team.label + " player positions",
@@ -506,12 +581,28 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
     /** Refuses (and explains) if the stadium is confirmed; otherwise remembers it as the one being worked on. */
     private boolean requireEditable(Player player, Stadium stadium) {
         if (!requireAccess(player, stadium)) return false;
-        if (stadium.confirmed) {
+        if (stadium.region.busy) {
+            error(player, stadium.name + " is being copied to the Stadium World right now. Try again in a moment.");
+            return false;
+        }
+        if (stadium.confirmed || stadium.region.active) {
             error(player, stadium.name + " is confirmed and locked. Use /stadium edit " + stadium.name + " to change it.");
             return false;
         }
         startEditing(player, stadium);
+        resetApproval(stadium); // safety net: changing an approved stadium always sends it back for review
         return true;
+    }
+
+    /** Any change takes a stadium out of the approved list until a reviewer has looked at it again. */
+    private void resetApproval(Stadium stadium) {
+        if (stadium.approval == Stadium.Approval.DRAFT) return;
+        stadium.approval = Stadium.Approval.DRAFT;
+        stadium.reviewedBy = null;
+        stadium.reviewerName = null;
+        stadium.reviewNote = null;
+        stadium.resultUnseen = false;
+        save();
     }
 
     /** /stadium bounds [stadium] <addpoint|removepoint|setpoint> [number] edits the stadium bounds polygon. */
@@ -774,6 +865,301 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
         }
     }
 
+    // ------------------------------------------------------------------ the Stadium World
+
+    /** /stadium stadiumpos1|stadiumpos2 [name]: one corner of the box that is copied to the Stadium World. */
+    private void setStadiumPos(Player player, String[] args, int which) {
+        Stadium stadium = namedOrLast(player, args, "stadiumpos" + which);
+        if (stadium == null) return;
+        // Reviewers may set it too, so stadiums from before this existed can be moved without their owner.
+        if (!isReviewer(player) && !requireAccess(player, stadium)) return;
+        stadiumWorld.setPos(player, stadium, which, this::save);
+    }
+
+    /** /stadium move <name|all>: reviewers and admins copy approved stadiums into the Stadium World. */
+    private void move(Player player, String[] args) {
+        if (args.length >= 2 && args[1].equalsIgnoreCase("all")) {
+            stadiumWorld.handleMoveAll(player, stadiums.values(), this::save);
+            return;
+        }
+        Stadium stadium = requireStadium(player, args, "move");
+        if (stadium == null) return;
+        stadiumWorld.handleMove(player, stadium, this::save);
+    }
+
+    /** /stadium visit <name>: goes to the stands (or centre) of a stadium, wherever it is. */
+    private void visit(Player player, String[] args) {
+        Stadium stadium = requireStadium(player, args, "visit");
+        if (stadium == null) return;
+        if (!canSee(player, stadium)) {
+            error(player, "No stadium called " + args[1] + ".");
+            return;
+        }
+        Location to = stadium.hasStands() ? stadium.stands : stadium.hasCenter() ? stadium.center : null;
+        if (to == null) {
+            error(player, stadium.name + " has no stands or centre point to go to yet.");
+            return;
+        }
+        player.teleport(BuildWorldSupport.live(to));
+        player.sendMessage(Component.text("Teleported to " + stadium.name + ".", NamedTextColor.GREEN));
+    }
+
+    /** /stadium world: reviewers and admins go to the Stadium World's spawn platform. */
+    private void goToWorld(Player player) {
+        if (!isReviewer(player)) {
+            error(player, "Only stadium reviewers can do that.");
+            return;
+        }
+        if (stadiumWorld.world() == null) {
+            error(player, "The Stadium World doesn't exist (it could not be created, see the server log).");
+            return;
+        }
+        player.teleport(stadiumWorld.hub());
+        player.sendMessage(Component.text("Welcome to the Stadium World. Use /stadium visit <name> to go to a stadium.", NamedTextColor.GREEN));
+    }
+
+    /** Moved stadiums are reached with /stadium visit (the Essentials warp still points at the original build). */
+    private String teleportCommand(Stadium stadium) {
+        return stadium.region.active ? "/stadium visit " + stadium.name : "/warp " + stadium.name;
+    }
+
+    // ------------------------------------------------------------------ review (approval)
+
+    /** Reviewers (and admins) approve or reject stadiums. Give the wfsbbfl.stadium.review permission to reviewers/admins. */
+    boolean isReviewer(Player player) {
+        return player.hasPermission("wfsbbfl.stadium.review") || isAdmin(player);
+    }
+
+    /** Approved stadiums are public; the rest are only shown to the people who work on or review them. */
+    private boolean canSee(Player player, Stadium stadium) {
+        return stadium.isApproved() || canEditStadium(player, stadium) || isReviewer(player);
+    }
+
+    /**
+     * The stadiums this player may run a /testmatch on: finished ones they own or were invited to edit, or any
+     * finished stadium for a reviewer (so they can try one out before approving it).
+     */
+    List<Stadium> testable(Player player) {
+        List<Stadium> result = new ArrayList<>();
+        for (Stadium stadium : stadiums.values()) {
+            if (stadium.isComplete() && canTest(player, stadium)) result.add(stadium);
+        }
+        return result;
+    }
+
+    boolean canTest(Player player, Stadium stadium) {
+        return player.getUniqueId().equals(stadium.owner) || stadium.editors.containsKey(player.getUniqueId())
+                || isReviewer(player);
+    }
+
+    /** /stadium submit [name]: asks the reviewers to look at a finished, confirmed stadium. */
+    private void submit(Player player, String[] args) {
+        Stadium stadium = namedOrLast(player, args, "submit");
+        if (stadium == null || !requireAccess(player, stadium)) return;
+        switch (stadium.approval) {
+            case APPROVED -> {
+                error(player, stadium.name + " is already approved.");
+                return;
+            }
+            case PENDING -> {
+                error(player, stadium.name + " is already waiting for a reviewer.");
+                return;
+            }
+            default -> { }
+        }
+        if (!stadium.confirmed) {
+            error(player, "Use /stadium confirm " + stadium.name + " first: stadiums are submitted once they are locked.");
+            return;
+        }
+        List<String> missing = missingParts(stadium);
+        if (!missing.isEmpty()) {
+            error(player, stadium.name + " isn't finished yet. Still missing: " + String.join(", ", missing) + ".");
+            return;
+        }
+
+        stadium.approval = Stadium.Approval.PENDING;
+        stadium.reviewNote = null;
+        stadium.resultUnseen = false;
+        save();
+        player.sendMessage(Component.text("Submitted " + stadium.name + " for review. You will be told when a reviewer has decided. "
+                + "Until then you can still try it with /testmatch create.", NamedTextColor.GREEN));
+        discord.stadiumReview("submitted-message", Map.of("type", "Football", "player", player.getName(), "stadium", stadium.name,
+                "builder", builderName(stadium)));
+        for (Player online : Bukkit.getOnlinePlayers()) {
+            if (!isReviewer(online) || online.equals(player)) continue;
+            online.sendMessage(Component.text(player.getName() + " submitted the stadium " + stadium.name
+                    + " for review. Use /stadium pending to see the queue.", NamedTextColor.GOLD));
+        }
+    }
+
+    /** /stadium pending: the stadiums waiting for a reviewer (reviewers only). */
+    /** Another kind of stadium (Smash, One-Bounce...) whose waiting stadiums /stadium pending also lists. */
+    record PendingSource(String label, String testWord, String command, Supplier<List<String>> names) { }
+
+    private final List<PendingSource> pendingSources = new ArrayList<>();
+
+    void addPendingSource(String label, String testWord, String command, Supplier<List<String>> names) {
+        pendingSources.add(new PendingSource(label, testWord, command, names));
+    }
+
+    private void pending(Player player) {
+        if (!isReviewer(player)) {
+            error(player, "Only stadium reviewers can do that.");
+            return;
+        }
+        List<Stadium> queue = stadiums.values().stream().filter(s -> s.approval == Stadium.Approval.PENDING).toList();
+        boolean otherTypes = false;
+        for (PendingSource source : pendingSources) {
+            List<String> names = source.names().get();
+            if (names.isEmpty()) continue;
+            if (!otherTypes) player.sendMessage(Component.text(queue.isEmpty() ? "Waiting for review:" : "Other kinds of stadium waiting for review:",
+                    NamedTextColor.GOLD));
+            otherTypes = true;
+            for (String name : names) {
+                player.sendMessage(Component.text(" " + source.label() + ": " + name + "  (/testmatch " + source.testWord() + " " + name
+                        + ", then /" + source.command() + " approve or reject)", NamedTextColor.WHITE));
+            }
+        }
+        if (queue.isEmpty()) {
+            if (!otherTypes) player.sendMessage(Component.text("No stadiums are waiting for review.", NamedTextColor.YELLOW));
+            return;
+        }
+        player.sendMessage(Component.text("Football stadiums waiting for review (" + queue.size() + "):", NamedTextColor.GOLD));
+        for (Stadium stadium : queue) {
+            Component line = Component.text(stadium.name + " - " + builderName(stadium) + " ", NamedTextColor.WHITE);
+            String warp = teleportCommand(stadium);
+            if (BedrockSupport.isBedrock(player)) {
+                line = line.append(Component.text("(" + warp + ")", NamedTextColor.YELLOW));
+            } else {
+                line = line.append(Component.text("[Teleport]", NamedTextColor.GREEN, TextDecoration.BOLD)
+                        .clickEvent(ClickEvent.runCommand(warp))
+                        .hoverEvent(HoverEvent.showText(Component.text("Click to teleport to " + stadium.name, NamedTextColor.GRAY))));
+            }
+            player.sendMessage(line);
+        }
+        player.sendMessage(Component.text("Try one with /testmatch create, then /stadium approve <name> or /stadium reject <name> <reason>.",
+                NamedTextColor.GRAY));
+    }
+
+    /** /stadium approve <name>: lets everyone use the stadium in games. */
+    private void approve(Player reviewer, String[] args) {
+        if (!isReviewer(reviewer)) {
+            error(reviewer, "Only stadium reviewers can approve stadiums.");
+            return;
+        }
+        Stadium stadium = requireStadium(reviewer, args, "approve");
+        if (stadium == null) return;
+        if (!isAdmin(reviewer) && reviewer.getUniqueId().equals(stadium.owner)) {
+            error(reviewer, "You can't approve your own stadium. Ask another reviewer.");
+            return;
+        }
+        if (stadium.isApproved()) {
+            error(reviewer, stadium.name + " is already approved.");
+            return;
+        }
+        if (!stadium.confirmed) {
+            error(reviewer, stadium.name + " is still being edited. Wait until the owner has confirmed it.");
+            return;
+        }
+        List<String> missing = missingParts(stadium);
+        if (!missing.isEmpty()) {
+            error(reviewer, stadium.name + " isn't finished (still missing: " + String.join(", ", missing) + ").");
+            return;
+        }
+
+        stadium.approval = Stadium.Approval.APPROVED;
+        stadium.reviewedBy = reviewer.getUniqueId();
+        stadium.reviewerName = reviewer.getName();
+        stadium.reviewNote = null;
+        stadium.resultUnseen = true;
+        save();
+        reviewer.sendMessage(Component.text("Approved " + stadium.name + ". It can now be used in games by everyone.", NamedTextColor.GREEN));
+        if (plugin.getConfig().getBoolean("stadium-review.announce-decisions", true)) {
+            discord.stadiumReview("approved-message", Map.of("type", "Football", "reviewer", reviewer.getName(), "stadium", stadium.name,
+                    "builder", builderName(stadium), "player", ownerName(stadium)));
+        }
+        Player owner = stadium.owner == null ? null : Bukkit.getPlayer(stadium.owner);
+        if (owner != null) {
+            stadium.resultUnseen = false;
+            save();
+            owner.sendMessage(Component.text("Your stadium " + stadium.name + " was approved by " + reviewer.getName()
+                    + ". It can now be used in games!", NamedTextColor.GREEN, TextDecoration.BOLD));
+        }
+        // An accepted stadium always lives in the Stadium World: copy it there now.
+        stadiumWorld.afterApproval(reviewer, stadium, this::save);
+    }
+
+    /** /stadium reject <name> [reason]: sends it back to the builder (also takes an approved stadium out of games). */
+    private void reject(Player reviewer, String[] args) {
+        if (!isReviewer(reviewer)) {
+            error(reviewer, "Only stadium reviewers can reject stadiums.");
+            return;
+        }
+        Stadium stadium = requireStadium(reviewer, args, "reject");
+        if (stadium == null) return;
+        String note = args.length > 2 ? String.join(" ", Arrays.copyOfRange(args, 2, args.length)).trim() : "";
+        if (note.length() > MAX_NOTE_LENGTH) {
+            error(reviewer, "The reason can be at most " + MAX_NOTE_LENGTH + " characters.");
+            return;
+        }
+        if (stadium.approval == Stadium.Approval.REJECTED) {
+            error(reviewer, stadium.name + " was already rejected.");
+            return;
+        }
+
+        stadium.approval = Stadium.Approval.REJECTED;
+        stadium.reviewedBy = reviewer.getUniqueId();
+        stadium.reviewerName = reviewer.getName();
+        stadium.reviewNote = note.isEmpty() ? null : note;
+        stadium.resultUnseen = true;
+        save();
+        reviewer.sendMessage(Component.text("Rejected " + stadium.name + ". It can't be used in games"
+                + (note.isEmpty() ? " (tip: add a reason after the name so the builder knows what to fix)." : "."), NamedTextColor.YELLOW));
+        if (plugin.getConfig().getBoolean("stadium-review.announce-decisions", true)) {
+            discord.stadiumReview("rejected-message", Map.of("type", "Football", "reviewer", reviewer.getName(), "stadium", stadium.name,
+                    "builder", builderName(stadium), "player", ownerName(stadium),
+                    "reason", note.isEmpty() ? "No reason given." : note));
+        }
+        Player owner = stadium.owner == null ? null : Bukkit.getPlayer(stadium.owner);
+        if (owner != null) {
+            stadium.resultUnseen = false;
+            save();
+            tellRejected(owner, stadium);
+        }
+    }
+
+    private void tellRejected(Player owner, Stadium stadium) {
+        owner.sendMessage(Component.text("Your stadium " + stadium.name + " needs changes before it can be used in games"
+                + (stadium.reviewerName == null ? "" : " (reviewed by " + stadium.reviewerName + ")")
+                + (stadium.reviewNote == null ? "." : ": " + stadium.reviewNote), NamedTextColor.RED));
+        owner.sendMessage(Component.text("Use /stadium edit " + stadium.name + ", fix it, then /stadium confirm and /stadium submit.",
+                NamedTextColor.YELLOW));
+    }
+
+    /** On join: tell an owner how a review turned out while they were away, or that a finished stadium isn't submitted. */
+    private void remindApproval(Player player, Stadium stadium) {
+        if (stadium.resultUnseen) {
+            stadium.resultUnseen = false;
+            save();
+            if (stadium.isApproved()) {
+                player.sendMessage(Component.text("Your stadium " + stadium.name + " was approved"
+                        + (stadium.reviewerName == null ? "" : " by " + stadium.reviewerName) + ". It can now be used in games!",
+                        NamedTextColor.GREEN, TextDecoration.BOLD));
+            } else if (stadium.approval == Stadium.Approval.REJECTED) {
+                tellRejected(player, stadium);
+            }
+            return;
+        }
+        if (stadium.approval == Stadium.Approval.REJECTED) {
+            tellRejected(player, stadium);
+        } else if (stadium.approval == Stadium.Approval.DRAFT && stadium.confirmed) {
+            player.sendMessage(Component.text("Your stadium ", NamedTextColor.YELLOW)
+                    .append(Component.text(stadium.name, NamedTextColor.GOLD))
+                    .append(Component.text(" is finished but not submitted for review, so only you can try it (/testmatch create). "
+                            + "Use /stadium submit " + stadium.name + " when it's ready.", NamedTextColor.YELLOW)));
+        }
+    }
+
     /**
      * Makes this stadium the one the player is editing. A player edits one stadium at a time, so the one they were
      * editing before is locked (as if confirmed) unless another builder is still working on it.
@@ -799,8 +1185,11 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
         player.sendMessage(message);
     }
 
+    /** Everything still needed before confirming, submitting or accepting: the stadium itself and its stadium area. */
     private List<String> missingParts(Stadium stadium) {
-        return stadium.missingParts();
+        List<String> missing = new ArrayList<>(stadium.missingParts());
+        missing.addAll(stadiumWorld.problems(stadium));
+        return missing;
     }
 
     /** Owners are reminded on every join until each of their stadiums has everything it needs. */
@@ -814,8 +1203,18 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
         if (!player.isOnline()) return;
         for (Stadium stadium : stadiums.values()) {
             if (!player.getUniqueId().equals(stadium.owner)) continue;
+            if (!stadium.region.hasPositions() && !stadium.region.active) {
+                player.sendMessage(Component.text("Your stadium ", NamedTextColor.YELLOW)
+                        .append(Component.text(stadium.name, NamedTextColor.GOLD))
+                        .append(Component.text(" needs its stadium area so it can be copied to the Stadium World: stand in two opposite corners "
+                                + "of a box around everything and use /stadium stadiumpos1 " + stadium.name + " and /stadium stadiumpos2 "
+                                + stadium.name + ".", NamedTextColor.YELLOW)));
+            }
             List<String> missing = stadium.missingParts();
-            if (missing.isEmpty()) continue;
+            if (missing.isEmpty()) {
+                remindApproval(player, stadium);
+                continue;
+            }
             player.sendMessage(Component.text("Your stadium ", NamedTextColor.YELLOW)
                     .append(Component.text(stadium.name, NamedTextColor.GOLD))
                     .append(Component.text(" can't be used in matches yet. Still needed: ", NamedTextColor.YELLOW))
@@ -863,6 +1262,8 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
         save();
         player.sendMessage(Component.text("Confirmed " + stadium.name + ". The particles are gone and it is locked. Use /stadium edit "
                 + stadium.name + " to change it again.", NamedTextColor.GREEN));
+        player.sendMessage(Component.text("Try it out with /testmatch create. When you're happy with it, use /stadium submit "
+                + stadium.name + " so a reviewer can approve it for everyone.", NamedTextColor.YELLOW));
     }
 
     /** /stadium edit [name]: unlocks the stadium and brings the goal particles back. */
@@ -873,11 +1274,28 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
             error(player, "You are already editing " + stadium.name + ".");
             return;
         }
+        boolean wasMoved = stadium.region.active;
+        String cannotReturn = stadiumWorld.unmove(stadium, this::save); // points go back to the build world
+        if (cannotReturn != null) {
+            error(player, cannotReturn);
+            return;
+        }
         startEditing(player, stadium); // locks whatever this player was editing before
+        boolean wasReviewed = stadium.approval != Stadium.Approval.DRAFT;
         stadium.confirmed = false;
+        resetApproval(stadium);
         save();
         player.sendMessage(Component.text("Editing " + stadium.name + ". The goal particles are back; use /stadium confirm when you are done.",
                 NamedTextColor.GREEN));
+        if (wasMoved) {
+            player.sendMessage(Component.text("It was in the Stadium World. Its points are back in the world you built it in; edit your original "
+                    + "build there. When it is accepted again it is copied to the Stadium World again, replacing the old copy.",
+                    NamedTextColor.YELLOW));
+        }
+        if (wasReviewed) {
+            player.sendMessage(Component.text(stadium.name + " is no longer approved and can't be used in games by others until you "
+                    + "/stadium confirm and /stadium submit it again. You can still try it with /testmatch create.", NamedTextColor.YELLOW));
+        }
     }
 
     // ------------------------------------------------------------------ particles
@@ -896,6 +1314,36 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
             drawBounds(viewer, stadium);
             drawPositions(viewer, stadium);
             drawStands(viewer, stadium);
+            drawRegion(viewer, stadium);
+        }
+    }
+
+    /** Outlines the stadium area (stadiumpos1 to stadiumpos2) in orange; a single corner is marked with a beam. */
+    private void drawRegion(Player viewer, Stadium stadium) {
+        Region r = stadium.region;
+        if (r.posWorld == null || !viewer.getWorld().getName().equals(r.posWorld)) return;
+        Particle.DustOptions dust = new Particle.DustOptions(Color.ORANGE, 1.2f);
+        if (!r.hasPositions()) {
+            int x = r.has1 ? r.x1 : r.x2;
+            int y = r.has1 ? r.y1 : r.y2;
+            int z = r.has1 ? r.z1 : r.z2;
+            drawLine(viewer, dust, x + 0.5, y, z + 0.5, x + 0.5, y + 3, z + 0.5);
+            return;
+        }
+        double x0 = r.minX();
+        double y0 = r.minY();
+        double z0 = r.minZ();
+        double x1 = r.maxX() + 1.0;
+        double y1 = r.maxY() + 1.0;
+        double z1 = r.maxZ() + 1.0;
+        double[][] corners = {
+                {x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1},
+                {x0, y1, z0}, {x1, y1, z0}, {x1, y1, z1}, {x0, y1, z1}};
+        int[][] edges = {{0, 1}, {1, 2}, {2, 3}, {3, 0}, {4, 5}, {5, 6}, {6, 7}, {7, 4}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+        for (int[] edge : edges) {
+            double[] a = corners[edge[0]];
+            double[] b = corners[edge[1]];
+            drawLine(viewer, dust, 1.0, a[0], a[1], a[2], b[0], b[1], b[2]);
         }
     }
 
@@ -1110,6 +1558,11 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
             String path = "stadiums." + stadium.name.toLowerCase();
             yaml.set(path + ".name", stadium.name);
             yaml.set(path + ".confirmed", stadium.confirmed);
+            yaml.set(path + ".approval", stadium.approval.name());
+            if (stadium.reviewedBy != null) yaml.set(path + ".reviewed-by", stadium.reviewedBy.toString());
+            if (stadium.reviewerName != null) yaml.set(path + ".reviewer-name", stadium.reviewerName);
+            if (stadium.reviewNote != null) yaml.set(path + ".review-note", stadium.reviewNote);
+            if (stadium.resultUnseen) yaml.set(path + ".result-unseen", true);
             if (stadium.owner != null) yaml.set(path + ".owner", stadium.owner.toString());
             if (stadium.builder != null) yaml.set(path + ".builder", stadium.builder);
             for (Map.Entry<UUID, String> editor : stadium.editors.entrySet()) {
@@ -1118,6 +1571,7 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
             if (stadium.block != null) yaml.set(path + ".block", stadium.block.name());
             writeLocation(yaml, path + ".center", stadium.center);
             writeLocation(yaml, path + ".stands", stadium.stands);
+            stadium.region.write(yaml, path);
             for (int i = 0; i < stadium.bounds.size(); i++) {
                 writeLocation(yaml, path + ".bounds." + (i + 1), stadium.bounds.get(i));
             }
@@ -1146,6 +1600,7 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
 
     private void load() {
         if (!file.exists()) return;
+        BuildWorldSupport.preload(plugin.getLogger(), file); // BuildWorld worlds may not be loaded yet
         YamlConfiguration yaml = YamlConfiguration.loadConfiguration(file);
         ConfigurationSection section = yaml.getConfigurationSection("stadiums");
         if (section == null) return;
@@ -1155,6 +1610,28 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
             Stadium stadium = new Stadium(yaml.getString(path + ".name", key));
             // Stadiums saved before confirming existed count as finished, so they don't suddenly show particles.
             stadium.confirmed = yaml.getBoolean(path + ".confirmed", true);
+            // Stadiums saved before reviews existed are grandfathered in as approved, so nothing disappears on update.
+            String approvalText = yaml.getString(path + ".approval");
+            stadium.approval = Stadium.Approval.APPROVED;
+            if (approvalText != null) {
+                try {
+                    stadium.approval = Stadium.Approval.valueOf(approvalText);
+                } catch (IllegalArgumentException e) {
+                    plugin.getLogger().warning("Bad approval state for stadium " + key + "; it needs reviewing again.");
+                    stadium.approval = Stadium.Approval.DRAFT;
+                }
+            }
+            String reviewer = yaml.getString(path + ".reviewed-by");
+            if (reviewer != null) {
+                try {
+                    stadium.reviewedBy = UUID.fromString(reviewer);
+                } catch (IllegalArgumentException ignored) {
+                    // leave it unset
+                }
+            }
+            stadium.reviewerName = yaml.getString(path + ".reviewer-name");
+            stadium.reviewNote = yaml.getString(path + ".review-note");
+            stadium.resultUnseen = yaml.getBoolean(path + ".result-unseen", false);
             String ownerText = yaml.getString(path + ".owner");
             if (ownerText != null) {
                 try {
@@ -1181,6 +1658,7 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
             }
             stadium.center = readLocation(yaml, path + ".center");
             stadium.stands = readLocation(yaml, path + ".stands");
+            stadium.region.read(yaml, path);
             for (Team team : Team.values()) {
                 Location[] spots = stadium.positions.get(team);
                 for (int i = 0; i < Stadium.POSITIONS_PER_TEAM; i++) {
@@ -1219,6 +1697,7 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
         String worldName = yaml.getString(path + ".world");
         if (worldName == null) return null;
         World world = Bukkit.getWorld(worldName);
+        if (world == null) world = BuildWorldSupport.ensureLoaded(worldName);
         if (world == null) {
             plugin.getLogger().warning("World '" + worldName + "' isn't loaded; skipping " + path);
             return null;
