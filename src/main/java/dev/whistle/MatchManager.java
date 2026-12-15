@@ -993,7 +993,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
             return;
         }
         String scorer = args.length > teamArg + 1 ? args[teamArg + 1] : lastScorerName(match);
-        scoreGoal(match, team, scorer);
+        scoreGoalWithSubtitle(match, team, "Scored by " + scorer, false, scorer, false); // added by hand: no countdown
     }
 
     private void removeGoal(Match match, Team team, Player official) {
@@ -1049,7 +1049,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
             endMatch(match, "Golden goal! " + (match.redScore > match.blueScore ? "Red" : "Blue") + " team wins!");
             return;
         }
-        if (countdown) beginCountdown(match, Match.CountdownType.GOAL, match.phase); // not for referee-added goals
+        if (countdown) beginCountdown(match, Match.CountdownType.GOAL, match.phase); // not for goals added with /match goal
     }
 
     /** Detects the ball entering a goal area of the match's stadium. */
