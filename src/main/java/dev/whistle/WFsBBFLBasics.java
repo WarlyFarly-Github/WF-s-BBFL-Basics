@@ -103,7 +103,7 @@ public final class WFsBBFLBasics extends JavaPlugin implements Listener {
         getServer().getPluginManager().registerEvents(spectators, this);
 
         SmashStadiums smashStadiums = new SmashStadiums(this, stadiumWorld);
-        PluginCommand smashStadiumCommand = getCommand("smashstadium");
+        PluginCommand smashStadiumCommand = getCommand("slamstadium");
         if (smashStadiumCommand != null) {
             smashStadiumCommand.setExecutor(smashStadiums);
             smashStadiumCommand.setTabCompleter(smashStadiums);
@@ -120,7 +120,7 @@ public final class WFsBBFLBasics extends JavaPlugin implements Listener {
 
         SmashManager smash = new SmashManager(this, matches, smashStadiums, celebration);
         matches.setSmash(smash);
-        stadiumWorld.setInUse("Smash", s -> s instanceof SmashStadium arena && smash.stadiumInUse(arena));
+        stadiumWorld.setInUse("Slam", s -> s instanceof SmashStadium arena && smash.stadiumInUse(arena));
         getServer().getPluginManager().registerEvents(smash, this);
 
         OneBounceStadiums oneBounceStadiums = new OneBounceStadiums(this, stadiumWorld);
@@ -157,7 +157,7 @@ public final class WFsBBFLBasics extends JavaPlugin implements Listener {
         matches.setHotPotato(hotPotato);
         stadiumWorld.setInUse("Hot Potato", s -> s instanceof HotPotatoStadium arena && hotPotato.stadiumInUse(arena));
         // /stadium pending lists the other kinds of stadium waiting for review too.
-        stadiums.addPendingSource("Smash", "smash", "smashstadium", smashStadiums::pendingNames);
+        stadiums.addPendingSource("Slam", "slam", "slamstadium", smashStadiums::pendingNames);
         stadiums.addPendingSource("One-Bounce", "onebounce", "obstadium", oneBounceStadiums::pendingNames);
         stadiums.addPendingSource("Color Cover", "colorcover", "ccstadium", colorCoverStadiums::pendingNames);
         stadiums.addPendingSource("Hot Potato", "hotpotato", "hpstadium", hotPotatoStadiums::pendingNames);

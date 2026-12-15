@@ -28,12 +28,12 @@ commands:
     usage: /quickmatch   or   /votematch <stadium> [minutes]
     aliases: [quickmatch]
     permission: wfsbbfl.votematch
-  smashstadium:
-    description: Create and edit Smash stadiums (operators only).
-    usage: /smashstadium <create|delete|list|info|edit|confirm|bounds|wallpoint1|wallpoint2|wallheight|wallfront|stadiumpos1|stadiumpos2|submit|approve|accept|reject|pending|move>
+  slamstadium:
+    description: Create and edit Slam stadiums (operators only).
+    usage: /slamstadium <create|delete|list|info|edit|confirm|bounds|wallpoint1|wallpoint2|wallheight|wallfront|stadiumpos1|stadiumpos2|submit|approve|accept|reject|pending|move>
     permission: wfsbbfl.smashstadium
   challenge:
-    description: Open the challenge menu (Duels, Smash, One-Bounce, Color Cover).
+    description: Open the challenge menu (Duels, Slam, One-Bounce, Color Cover).
     usage: /challenge [accept|decline|start|bypass]
   training:
     description: Open the training menu (Free Play and Dodge) to practise on your own.
@@ -116,7 +116,7 @@ permissions:
     description: Allows /match invite server (invites the whole Discord server to a match)
     default: op
   wfsbbfl.smashstadium:
-    description: Allows /smashstadium
+    description: Allows /slamstadium
     default: op
   wfsbbfl.obstadium:
     description: Allows /obstadium

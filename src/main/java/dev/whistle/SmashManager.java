@@ -1,5 +1,6 @@
 package dev.whistle;
 
+import io.papermc.paper.scoreboard.numbers.NumberFormat;
 import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -17,6 +18,11 @@ import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
+import org.bukkit.scoreboard.Criteria;
+import org.bukkit.scoreboard.DisplaySlot;
+import org.bukkit.scoreboard.Objective;
+import org.bukkit.scoreboard.Score;
+import org.bukkit.scoreboard.Scoreboard;
 import org.bukkit.util.Vector;
 
 import java.time.Duration;
@@ -29,9 +35,9 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Smash: players take turns hitting the ball against the target wall of a smash stadium. After a hit the ball has to
- * reach the wall; nobody may hit it twice in a row; stealing the ball from someone right next to it is a warning, and
- * two warnings put you out. The last player left wins.
+ * Slam (the classes are still named Smash): players take turns hitting the ball against the target wall of a smash stadium. After a hit the ball has to
+ * reach the wall; nobody may hit it twice in a row; stealing the ball from someone right next to it is a warning. Each
+ * warning is a letter of SLAM on the scoreboard; spelling the whole word puts you out. The last player left wins.
  */
 final class SmashManager implements Listener {
 
@@ -44,7 +50,8 @@ final class SmashManager implements Listener {
     private static final double TRIGGER_TOLERANCE = 0.25; // the wall counts a little before the ball's edge touches it
     private static final int WALL_TIMEOUT_TICKS = 160;  // 8 seconds for a hit ball to reach the wall
     private static final int IDLE_RESET_TICKS = 400;    // a ball nobody touches for 20 seconds goes back to the middle
-    private static final int MAX_WARNINGS = 2;
+    private static final String WORD = "SLAM";
+    private static final int MAX_WARNINGS = WORD.length(); // one warning per letter
     private static final int STALL_GRACE_TICKS = 12;      // a fresh hit gets this long before it can count as stalled
     private static final int STALL_TICKS = 15;            // this long barely moving after a hit = the ball lost its momentum
     private static final double STALL_SPEED = 0.03;       // blocks per tick (sideways) under which the ball counts as stopped
@@ -71,6 +78,9 @@ final class SmashManager implements Listener {
         private final Map<UUID, Long> lastHit = new HashMap<>();
         private final BossBar bar = BossBar.bossBar(Component.empty(), 1.0f, BossBar.Color.PURPLE, BossBar.Overlay.PROGRESS);
         private final Location spawn;
+        private final Scoreboard board = Bukkit.getScoreboardManager().getNewScoreboard();
+        private final Map<UUID, Scoreboard> previousBoards = new HashMap<>();
+        private final Map<UUID, String> names = new HashMap<>();
         private SulfurCube ball;
         private Location lastCentre; // where the ball was last tick, so a fast ball can't skip over the trigger
         private UUID lastHitter;   // who hit the ball last (they can't hit it again straight away)
@@ -148,7 +158,7 @@ final class SmashManager implements Listener {
      */
     String test(Player player, String stadiumName) {
         SmashStadium stadium = stadiums.get(stadiumName);
-        if (stadium == null || !stadiums.canTest(player, stadium)) return "No Smash stadium of yours called " + stadiumName + ".";
+        if (stadium == null || !stadiums.canTest(player, stadium)) return "No Slam stadium of yours called " + stadiumName + ".";
         if (!stadium.isComplete()) return stadium.name + " isn't finished yet. Still missing: " + String.join(", ", stadium.missingParts()) + ".";
         return start(List.of(player), true, stadium);
     }
@@ -163,15 +173,15 @@ final class SmashManager implements Listener {
         List<Player> ready = players.stream()
                 .filter(p -> p.isOnline() && !matches.isInMatch(p.getUniqueId()) && !matches.isWatching(p.getUniqueId()))
                 .toList();
-        if (ready.size() < (bypass ? 1 : 2)) return "Smash needs at least 2 free players.";
-        if (ready.size() > MAX_PLAYERS) return "Smash can have at most " + MAX_PLAYERS + " players.";
+        if (ready.size() < (bypass ? 1 : 2)) return "Slam needs at least 2 free players.";
+        if (ready.size() > MAX_PLAYERS) return "Slam can have at most " + MAX_PLAYERS + " players.";
 
         List<SmashStadium> free = new ArrayList<>();
         for (SmashStadium stadium : forced != null ? List.of(forced) : stadiums.all()) {
             if (forced == null && !stadium.isApproved()) continue; // only approved stadiums are picked for real games
             if (stadium.isComplete() && games.stream().noneMatch(g -> g.stadium == stadium)) free.add(stadium);
         }
-        if (free.isEmpty()) return "No finished smash stadium is free right now, so Smash can't start.";
+        if (free.isEmpty()) return "No finished slam stadium is free right now, so Slam can't start.";
         SmashStadium stadium = free.get(new java.util.Random().nextInt(free.size()));
 
         Game game = new Game(stadium);
@@ -187,6 +197,9 @@ final class SmashManager implements Listener {
             game.origins.put(id, p.getLocation().clone());
             game.modes.put(id, p.getGameMode());
             byPlayer.put(id, game);
+            game.names.put(id, p.getName());
+            game.previousBoards.put(id, p.getScoreboard());
+            p.setScoreboard(game.board);
 
             double angle = 2 * Math.PI * i / ready.size();
             Location spot = game.spawn.clone().add(Math.cos(angle) * radius, 0, Math.sin(angle) * radius);
@@ -194,12 +207,13 @@ final class SmashManager implements Listener {
             p.teleport(spot);
             p.setGameMode(GameMode.ADVENTURE);
             p.showBossBar(game.bar);
-            p.sendMessage(Component.text("Smash has started on " + stadium.name + "! Hit the ball against the wall, "
+            p.sendMessage(Component.text("Slam has started on " + stadium.name + "! Hit the ball against the wall, "
                     + "but never twice in a row. Last player standing wins.", NamedTextColor.GREEN));
         }
 
         game.ball = matches.createBallEntity(game.spawn.clone().add(0, 1, 0),
-                Component.text("Smash Ball", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD), false);
+                Component.text("Slam Ball", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD), false);
+        createSidebar(game);
         updateBar(game);
         beginCountdown(game, FIRST_COUNTDOWN_SECONDS);
         game.task = Bukkit.getScheduler().runTaskTimer(plugin, () -> tick(game), 1L, 1L);
@@ -218,7 +232,7 @@ final class SmashManager implements Listener {
     }
 
     private void announceCountdown(Game game) {
-        game.bar.name(Component.text("Smash starts in " + game.countdownLeft, NamedTextColor.GREEN, TextDecoration.BOLD));
+        game.bar.name(Component.text("Slam starts in " + game.countdownLeft, NamedTextColor.GREEN, TextDecoration.BOLD));
         Title title = Title.title(Component.text(String.valueOf(game.countdownLeft), NamedTextColor.GOLD, TextDecoration.BOLD),
                 Component.text("Get ready...", NamedTextColor.GRAY),
                 Title.Times.times(Duration.ZERO, Duration.ofMillis(900), Duration.ofMillis(100)));
@@ -242,7 +256,7 @@ final class SmashManager implements Listener {
         game.tick++;
         if (game.ball == null || !game.ball.isValid()) {
             game.ball = matches.createBallEntity(game.spawn.clone().add(0, 1, 0),
-                    Component.text("Smash Ball", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD), false);
+                    Component.text("Slam Ball", NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD), false);
             if (game.phase == Phase.COUNTDOWN) game.ball.setGravity(false);
         }
 
@@ -451,18 +465,49 @@ final class SmashManager implements Listener {
         game.stallPrev = null;
     }
 
-    /** Gives a warning. Returns true if that put the player out (two warnings). */
+    /** Gives a warning (the next letter of SLAM). Returns true if that completed the word and put the player out. */
     private boolean warn(Game game, Player player, String reason) {
         int count = game.warnings.merge(player.getUniqueId(), 1, Integer::sum);
+        updateSidebar(game);
         if (count >= MAX_WARNINGS) {
-            eliminate(game, player, "two warnings (" + reason + ")");
+            eliminate(game, player, "spelled " + WORD + " (" + reason + ")");
             return true;
         }
-        player.sendMessage(Component.text("Warning " + count + "/" + MAX_WARNINGS + ": " + reason + ". One more and you're out.",
+        player.sendMessage(Component.text("Warning " + letters(count) + ": " + reason + ". Spell " + WORD + " and you're out.",
                 NamedTextColor.RED, TextDecoration.BOLD));
-        broadcastExcept(game, player, Component.text(player.getName() + " got a warning (" + count + "/" + MAX_WARNINGS + ").",
+        broadcastExcept(game, player, Component.text(player.getName() + " got a warning: " + letters(count),
                 NamedTextColor.YELLOW));
         return false;
+    }
+
+    // ------------------------------------------------------------------ the scoreboard
+
+    /** The letters earned so far, with a * for each one left: two warnings give "SL**". */
+    private static String letters(int warnings) {
+        int shown = Math.min(warnings, WORD.length());
+        return WORD.substring(0, shown) + "*".repeat(WORD.length() - shown);
+    }
+
+    private void createSidebar(Game game) {
+        Objective objective = game.board.registerNewObjective("slam", Criteria.DUMMY,
+                Component.text(WORD, NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD));
+        objective.numberFormat(NumberFormat.blank()); // no red score numbers beside the names
+        objective.setDisplaySlot(DisplaySlot.SIDEBAR);
+        updateSidebar(game);
+    }
+
+    /** One line per player, such as "WarlyFarly: SL**". Players who are out stay listed, greyed out. */
+    private void updateSidebar(Game game) {
+        Objective objective = game.board.getObjective("slam");
+        if (objective == null) return;
+        int line = game.everyone.size();
+        for (UUID id : game.everyone) {
+            String name = game.names.get(id);
+            Score score = objective.getScore(name);
+            score.setScore(line--); // keeps the players in the order they joined
+            score.customName(Component.text(name + ": " + letters(game.warnings.getOrDefault(id, 0)),
+                    game.alive.contains(id) ? NamedTextColor.WHITE : NamedTextColor.DARK_GRAY));
+        }
     }
 
     // ------------------------------------------------------------------ out and finished
@@ -470,6 +515,7 @@ final class SmashManager implements Listener {
     private void eliminate(Game game, Player player, String reason) {
         UUID id = player.getUniqueId();
         if (!game.alive.remove(id)) return;
+        updateSidebar(game);
         byPlayer.remove(id);
         release(game, player);
         if (game.pending != null && game.pending.equals(id)) game.pending = null;
@@ -509,8 +555,8 @@ final class SmashManager implements Listener {
             if (p != null) winner = p;
         }
         Component message = winner != null
-                ? Component.text(winner.getName() + " wins Smash!", NamedTextColor.GOLD, TextDecoration.BOLD)
-                : Component.text("Smash ended with no winner.", NamedTextColor.YELLOW);
+                ? Component.text(winner.getName() + " wins Slam!", NamedTextColor.GOLD, TextDecoration.BOLD)
+                : Component.text("Slam ended with no winner.", NamedTextColor.YELLOW);
         List<Player> everyone = new ArrayList<>();
         for (UUID id : game.everyone) {
             Player p = Bukkit.getPlayer(id);
@@ -530,6 +576,8 @@ final class SmashManager implements Listener {
     /** Puts a player back: their old game mode and the place they were before. */
     private void release(Game game, Player player) {
         player.hideBossBar(game.bar);
+        Scoreboard previous = game.previousBoards.get(player.getUniqueId());
+        if (previous != null) player.setScoreboard(previous);
         GameMode mode = game.modes.get(player.getUniqueId());
         if (mode != null) player.setGameMode(mode);
         Location origin = game.origins.get(player.getUniqueId());
@@ -593,7 +641,7 @@ final class SmashManager implements Listener {
 
     private void updateBar(Game game) {
         int left = game.alive.size();
-        game.bar.name(Component.text("Smash - " + left + " player" + (left == 1 ? "" : "s") + " left",
+        game.bar.name(Component.text("Slam - " + left + " player" + (left == 1 ? "" : "s") + " left",
                 NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD));
         game.bar.progress(Math.max(0.0f, Math.min(1.0f, left / (float) Math.max(1, game.everyone.size()))));
     }

@@ -45,12 +45,12 @@ final class SmashStadium implements WorldStadium {
 
     @Override
     public String kind() {
-        return "Smash";
+        return "Slam";
     }
 
     @Override
     public String command() {
-        return "smashstadium";
+        return "slamstadium";
     }
 
     @Override

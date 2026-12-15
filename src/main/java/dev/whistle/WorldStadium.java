@@ -14,10 +14,10 @@ interface WorldStadium {
 
     String stadiumName();
 
-    /** "Football", "Smash", "One-Bounce", "Color Cover" or "Hot Potato". */
+    /** "Football", "Slam", "One-Bounce", "Color Cover" or "Hot Potato". */
     String kind();
 
-    /** The command word for this kind: "stadium", "smashstadium", "obstadium", "ccstadium" or "hpstadium". */
+    /** The command word for this kind: "stadium", "slamstadium", "obstadium", "ccstadium" or "hpstadium". */
     String command();
 
     Region region();

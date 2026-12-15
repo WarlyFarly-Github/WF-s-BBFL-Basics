@@ -390,7 +390,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
         }
         boolean testCommand = command.getName().equalsIgnoreCase("testmatch");
         if (args.length == 0) {
-            error(player, testCommand ? "Usage: /testmatch create | smash <stadium> | onebounce <stadium> | colorcover <stadium> | hotpotato <stadium>"
+            error(player, testCommand ? "Usage: /testmatch create | slam <stadium> | onebounce <stadium> | colorcover <stadium> | hotpotato <stadium>"
                     : "Usage: /match <create|role|invite|stadium|team|start|goal|sub|cards|end|leave|accept|decline|watch>");
             return true;
         }
@@ -652,7 +652,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
         host.openInventory(inventory);
     }
 
-    private static final List<String> MINIGAME_TEST_TYPES = List.of("smash", "onebounce", "colorcover", "hotpotato");
+    private static final List<String> MINIGAME_TEST_TYPES = List.of("slam", "onebounce", "colorcover", "hotpotato");
 
     /**
      * /testmatch smash|onebounce|colorcover|hotpotato <stadium>: the player tries one of their own minigame stadiums
@@ -665,7 +665,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
         }
         if (!canHostNow(player)) return;
         String problem = switch (type) {
-            case "smash" -> smash == null ? "Smash isn't available." : smash.test(player, args[1]);
+            case "slam" -> smash == null ? "Slam isn't available." : smash.test(player, args[1]);
             case "onebounce" -> oneBounce == null ? "One-Bounce isn't available." : oneBounce.test(player, args[1]);
             case "colorcover" -> colorCover == null ? "Color Cover isn't available." : colorCover.test(player, args[1]);
             default -> hotPotato == null ? "Hot Potato isn't available." : hotPotato.test(player, args[1]);
@@ -680,7 +680,7 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
 
     private List<String> minigameTestNames(Player player, String type) {
         return switch (type) {
-            case "smash" -> smash == null ? List.<String>of() : smash.testableNames(player);
+            case "slam" -> smash == null ? List.<String>of() : smash.testableNames(player);
             case "onebounce" -> oneBounce == null ? List.<String>of() : oneBounce.testableNames(player);
             case "colorcover" -> colorCover == null ? List.<String>of() : colorCover.testableNames(player);
             default -> hotPotato == null ? List.<String>of() : hotPotato.testableNames(player);

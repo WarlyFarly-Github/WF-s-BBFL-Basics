@@ -45,10 +45,10 @@ Additional commands support player invitations and stadium goal configuration.
 
 ## Stadium World
 
-A void world (`stadium-world.name`, default `stadium_world`) that every stadium of every type (football, Smash, One-Bounce,
+A void world (`stadium-world.name`, default `stadium_world`) that every stadium of every type (football, Slam, One-Bounce,
 Color Cover, Hot Potato) lives in once it is accepted.
 
-- Owners must set `stadiumpos1` and `stadiumpos2` before a stadium can be confirmed, submitted or accepted. Every point of the stadium (goals, centre, spawns, positions, bounds) has to be inside that box. The minigame commands (`/smashstadium`, `/obstadium`, `/ccstadium`, `/hpstadium`) have the same `stadiumpos1`, `stadiumpos2`, `accept` and `move`.
+- Owners must set `stadiumpos1` and `stadiumpos2` before a stadium can be confirmed, submitted or accepted. Every point of the stadium (goals, centre, spawns, positions, bounds) has to be inside that box. The minigame commands (`/slamstadium`, `/obstadium`, `/ccstadium`, `/hpstadium`) have the same `stadiumpos1`, `stadiumpos2`, `accept` and `move`.
 - Accepting a stadium copies everything in the box (blocks, tile entities, armor stands, item frames, displays) to its own place in the Stadium World and shifts all its points there. Places never overlap, and each newly placed stadium is at least 33 chunks (528 blocks) from every other one (`stadium-world.gap` can raise this).
 - Pre-existing stadiums: set the area (reviewers can do this for any stadium), then `move <name>` or `move all`.
 - The copy runs a few milliseconds per tick, one stadium at a time. A stadium switches over only when no game is being played on it.

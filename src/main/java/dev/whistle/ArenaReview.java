@@ -21,8 +21,8 @@ final class ArenaReview {
 
     private final JavaPlugin plugin;
     private final DiscordAnnouncer discord;
-    private final String type;    // "Smash"
-    private final String command; // "smashstadium"
+    private final String type;    // "Slam"
+    private final String command; // "slamstadium"
 
     ArenaReview(JavaPlugin plugin, String type, String command) {
         this.plugin = plugin;
@@ -163,7 +163,7 @@ final class ArenaReview {
     /** The word after /testmatch for this type. */
     private String testWord() {
         return switch (type) {
-            case "Smash" -> "smash";
+            case "Slam" -> "slam";
             case "One-Bounce" -> "onebounce";
             case "Color Cover" -> "colorcover";
             default -> "hotpotato";

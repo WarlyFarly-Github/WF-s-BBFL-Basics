@@ -46,7 +46,7 @@ final class ChallengeManager implements CommandExecutor, TabCompleter, Listener 
 
     enum Challenge {
         DUELS("Duels", "1v1, 5 minutes"),
-        SMASH("Smash", "hit the ball against the wall, 2-" + SmashManager.MAX_PLAYERS + " players"),
+        SMASH("Slam", "hit the ball against the wall, 2-" + SmashManager.MAX_PLAYERS + " players"),
         ONEBOUNCE("One-Bounce", "punch the ball to others, one bounce only, 2-" + OneBounceManager.MAX_PLAYERS + " players"),
         COLORCOVER("Color Cover", "paint the arena in your team's colour with your football, 2-" + ColorCoverManager.MAX_PLAYERS + " players"),
         HOTPOTATO("Hot Potato", "kick the ticking bomb away on a slippery floor, 2-" + HotPotatoManager.MAX_PLAYERS + " players"),
@@ -169,7 +169,7 @@ final class ChallengeManager implements CommandExecutor, TabCompleter, Listener 
         }
         if (!checkFree(player)) return;
         bypassing.add(player.getUniqueId());
-        player.sendMessage(Component.text("Bypass mode: select Smash, One-Bounce or Color Cover, then use /challenge start to play "
+        player.sendMessage(Component.text("Bypass mode: select Slam, One-Bounce or Color Cover, then use /challenge start to play "
                 + "without inviting anyone (alone, or with whoever has accepted).", NamedTextColor.GOLD));
         openMainMenu(player);
     }
