@@ -43,11 +43,11 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
     private static final Pattern VALID_NAME = Pattern.compile("[A-Za-z0-9_-]{1,32}");
     private static final List<String> SUBCOMMANDS =
             List.of("create", "delete", "list", "info", "setcentre", "setstands", "setgoal", "goalheight", "block", "confirm", "edit", "invite", "uninvite", "claim", "builder", "bounds", "setpos1", "setpos2", "setpos3", "setpos4", "setpos5",
-                    "stadiumpos1", "stadiumpos2", "submit", "approve", "accept", "reject", "pending", "move", "visit", "world");
+                    "stadiumpos1", "stadiumpos2", "stadiumposfawe", "submit", "approve", "accept", "reject", "pending", "move", "visit", "world");
     /** Subcommands a reviewer may use without having the builder role. */
     private static final List<String> REVIEW_SUBCOMMANDS =
-            List.of("approve", "accept", "reject", "pending", "info", "move", "stadiumpos1", "stadiumpos2", "visit", "world");
-    private static final String USAGE = "/stadium <create|delete|list|info|setcentre|setstands|setgoal|goalheight|block|confirm|edit|invite|uninvite|claim|builder|bounds|setpos1|setpos2|setpos3|setpos4|setpos5|stadiumpos1|stadiumpos2|submit|approve|accept|reject|pending|move|visit|world>";
+            List.of("approve", "accept", "reject", "pending", "info", "move", "stadiumpos1", "stadiumpos2", "stadiumposfawe", "visit", "world");
+    private static final String USAGE = "/stadium <create|delete|list|info|setcentre|setstands|setgoal|goalheight|block|confirm|edit|invite|uninvite|claim|builder|bounds|setpos1|setpos2|setpos3|setpos4|setpos5|stadiumpos1|stadiumpos2|stadiumposfawe|submit|approve|accept|reject|pending|move|visit|world>";
 
     private final JavaPlugin plugin;
     private final DiscordAnnouncer discord;
@@ -165,6 +165,7 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
             case "pending" -> pending(player);
             case "stadiumpos1" -> setStadiumPos(player, args, 1);
             case "stadiumpos2" -> setStadiumPos(player, args, 2);
+            case "stadiumposfawe" -> setStadiumPosFawe(player, args);
             case "accept" -> approve(player, args);
             case "move" -> move(player, args);
             case "visit" -> visit(player, args);
@@ -184,14 +185,14 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
         if (!canBuild(player)) {
             if (isReviewer(player)) {
                 if (args.length == 1) {
-                    return filter(List.of("list", "pending", "approve", "accept", "reject", "info", "move", "stadiumpos1", "stadiumpos2", "visit", "world"), args[0]);
+                    return filter(List.of("list", "pending", "approve", "accept", "reject", "info", "move", "stadiumpos1", "stadiumpos2", "stadiumposfawe", "visit", "world"), args[0]);
                 }
                 if (args.length == 2 && args[0].equalsIgnoreCase("move")) {
                     List<String> options = new ArrayList<>(names());
                     options.add("all");
                     return filter(options, args[1]);
                 }
-                if (args.length == 2 && List.of("approve", "accept", "reject", "info", "stadiumpos1", "stadiumpos2", "visit").contains(args[0].toLowerCase())) {
+                if (args.length == 2 && List.of("approve", "accept", "reject", "info", "stadiumpos1", "stadiumpos2", "stadiumposfawe", "visit").contains(args[0].toLowerCase())) {
                     return filter(names(), args[1]);
                 }
                 return List.of();
@@ -245,7 +246,7 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
             return filter(options, args[1]);
         }
         if (args.length == 2 && List.of("delete", "info", "setcentre", "setstands", "confirm", "edit", "submit", "approve", "accept", "reject",
-                "stadiumpos1", "stadiumpos2", "visit").contains(sub)) {
+                "stadiumpos1", "stadiumpos2", "stadiumposfawe", "visit").contains(sub)) {
             return filter(names(), args[1]);
         }
 
@@ -874,6 +875,14 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
         // Reviewers may set it too, so stadiums from before this existed can be moved without their owner.
         if (!isReviewer(player) && !requireAccess(player, stadium)) return;
         stadiumWorld.setPos(player, stadium, which, this::save);
+    }
+
+    /** /stadium stadiumposfawe [name]: both corners of the box from the player's FAWE selection. */
+    private void setStadiumPosFawe(Player player, String[] args) {
+        Stadium stadium = namedOrLast(player, args, "stadiumposfawe");
+        if (stadium == null) return;
+        if (!isReviewer(player) && !requireAccess(player, stadium)) return; // same rule as stadiumpos1 and 2
+        stadiumWorld.setPosFromSelection(player, stadium, this::save);
     }
 
     /** /stadium move <name|all>: reviewers and admins copy approved stadiums into the Stadium World. */

@@ -33,6 +33,7 @@ A Minecraft plugin by **WarlyFarly** providing basic utilities and a football ma
 | `/stadium list` | List stadiums |
 | `/stadium info <name>` | View stadium information |
 | `/stadium stadiumpos1` / `stadiumpos2 [n]` | Mark two opposite corners of the box to copy to the Stadium World (required) |
+| `/stadium stadiumposfawe [n]` | Set both of those corners from your FAWE selection |
 | `/stadium accept <n>` | Reviewer: accept a stadium (same as `approve`); it is moved to the Stadium World automatically |
 | `/stadium move <n\|all>` | Reviewer/admin: copy an approved (e.g. pre-existing) stadium to the Stadium World |
 | `/stadium visit <n>` | Go to a stadium, wherever it is |

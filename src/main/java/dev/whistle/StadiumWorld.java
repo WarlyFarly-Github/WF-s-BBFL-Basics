@@ -349,6 +349,37 @@ final class StadiumWorld implements Listener {
         player.sendMessage(message);
     }
 
+    /** Sets both corners at once from the player's FAWE selection. Sends the result to the player. */
+    void setPosFromSelection(Player player, WorldStadium stadium, Runnable save) {
+        Region r = stadium.region();
+        if (r.busy) {
+            error(player, stadium.stadiumName() + " is being copied to the Stadium World right now. Try again in a moment.");
+            return;
+        }
+        if (r.active) {
+            String cmd = "/" + stadium.command();
+            error(player, stadium.stadiumName() + " is in the Stadium World. Use " + cmd + " edit " + stadium.stadiumName()
+                    + " to bring it back to your build world first, then set the stadium area there.");
+            return;
+        }
+        FaweSelection.Result selection = FaweSelection.of(player);
+        FaweSelection.Box box = selection.box();
+        if (box == null) {
+            error(player, selection.problem());
+            return;
+        }
+        World built = Bukkit.getWorld(box.world());
+        if (built == null || isStadiumWorld(built)) {
+            error(player, "Make your selection in the world you built the stadium in, not in the Stadium World.");
+            return;
+        }
+        r.set(1, built.getName(), box.minX(), box.minY(), box.minZ());
+        r.set(2, built.getName(), box.maxX(), box.maxY(), box.maxZ());
+        save.run();
+        player.sendMessage(Component.text("Set stadiumpos1 and stadiumpos2 of " + stadium.stadiumName()
+                + " from your FAWE selection. The stadium area is now " + r.describeBox() + ".", NamedTextColor.GREEN));
+    }
+
     /** The "Stadium area" and "Stadium World" lines for a stadium's info output. */
     List<Component> infoLines(WorldStadium stadium) {
         Region r = stadium.region();

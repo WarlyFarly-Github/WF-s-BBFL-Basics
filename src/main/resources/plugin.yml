@@ -4,7 +4,7 @@ version: 1.4.0
 author: WarlyFarly
 main: dev.whistle.WFsBBFLBasics
 api-version: '26.3'
-softdepend: [TAB, Geyser-Spigot, floodgate, Skript, DecentHolograms, LuckPerms, BuildWorld]
+softdepend: [TAB, Geyser-Spigot, floodgate, Skript, DecentHolograms, LuckPerms, BuildWorld, FastAsyncWorldEdit, WorldEdit]
 description: Basic utilities for BBFL, including the admin Whistle and football matches.
 commands:
   bbflbasics:
