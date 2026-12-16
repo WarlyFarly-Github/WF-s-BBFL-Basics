@@ -36,8 +36,8 @@ import java.util.UUID;
 
 /**
  * Slam (the classes are still named Smash): players take turns hitting the ball against the target wall of a smash stadium. After a hit the ball has to
- * reach the wall; nobody may hit it twice in a row; stealing the ball from someone right next to it is a warning. Each
- * warning is a letter of SLAM on the scoreboard; spelling the whole word puts you out. The last player left wins.
+ * reach the wall; nobody may hit it twice in a row; any mistake, including stealing the ball from someone right next
+ * to it, is a warning. Each warning is a letter of SLAM on the scoreboard; spelling the whole word puts you out. The last player left wins.
  */
 final class SmashManager implements Listener {
 
@@ -300,12 +300,12 @@ final class SmashManager implements Listener {
                 for (Player p : players(game)) p.sendActionBar(Component.text("Wall hit!", NamedTextColor.GREEN, TextDecoration.BOLD));
             } else if (game.tick - game.pendingSince > WALL_TIMEOUT_TICKS) {
                 Player hitter = Bukkit.getPlayer(game.pending);
-                if (hitter != null) eliminate(game, hitter, "the ball never reached the wall");
+                if (hitter != null) fail(game, hitter, "the ball never reached the wall");
                 else resetAndServe(game);
             } else if (lostMomentum(game, centre)) {
-                // The ball has stopped rolling before it got anywhere near the wall: the hitter is out.
+                // The ball has stopped rolling before it got anywhere near the wall: the hitter gets a letter.
                 Player hitter = Bukkit.getPlayer(game.pending);
-                if (hitter != null) eliminate(game, hitter, "the ball lost its momentum before it hit the wall");
+                if (hitter != null) fail(game, hitter, "the ball lost its momentum before it hit the wall");
                 else resetAndServe(game);
             }
         } else if (game.tick - game.lastActivity > IDLE_RESET_TICKS) {
@@ -410,7 +410,7 @@ final class SmashManager implements Listener {
             // The hit never reached the wall before leaving the stadium.
             Player hitter = Bukkit.getPlayer(game.pending);
             if (hitter != null) {
-                eliminate(game, hitter, "the ball left the stadium before reaching the wall");
+                fail(game, hitter, "the ball left the stadium before reaching the wall");
                 return;
             }
         }
@@ -428,9 +428,9 @@ final class SmashManager implements Listener {
         game.lastHit.put(id, game.tick);
         game.lastActivity = game.tick;
 
-        // Hitting it again after that half second, with nobody else in between: out.
+        // Hitting it again after that half second, with nobody else in between: a letter, and a new serve.
         if (id.equals(game.lastHitter) && !tap) {
-            eliminate(game, player, "hit the ball twice in a row");
+            fail(game, player, "you hit the ball twice in a row");
             return;
         }
 
@@ -478,6 +478,11 @@ final class SmashManager implements Listener {
         broadcastExcept(game, player, Component.text(player.getName() + " got a warning: " + letters(count),
                 NamedTextColor.YELLOW));
         return false;
+    }
+
+    /** A fault that ends the rally: the player gets a letter and, if still in, the ball is served again. */
+    private void fail(Game game, Player player, String reason) {
+        if (!warn(game, player, reason)) resetAndServe(game); // eliminate() already serves again
     }
 
     // ------------------------------------------------------------------ the scoreboard
