@@ -75,6 +75,10 @@ final class SmashManager implements Listener {
         private final Map<UUID, Location> origins = new HashMap<>();
         private final Map<UUID, GameMode> modes = new HashMap<>();
         private final Map<UUID, Integer> warnings = new HashMap<>();
+        /** Team Slam only: each player's team (empty in free-for-all), and the letters each team shares. */
+        private final Map<UUID, Match.Team> teams = new HashMap<>();
+        private final Map<Match.Team, Integer> teamWarnings = new HashMap<>();
+        private boolean teamGame;
         private final Map<UUID, Long> lastHit = new HashMap<>();
         private final BossBar bar = BossBar.bossBar(Component.empty(), 1.0f, BossBar.Color.PURPLE, BossBar.Overlay.PROGRESS);
         private final Location spawn;
@@ -149,7 +153,12 @@ final class SmashManager implements Listener {
 
     /** With bypass (operators only, from /challenge bypass) the game can start with a single player. */
     String start(List<Player> players, boolean bypass) {
-        return start(players, bypass, null);
+        return start(players, bypass, null, false);
+    }
+
+    /** Team Slam: two random teams, each sharing its letters. */
+    String startTeams(List<Player> players, boolean bypass) {
+        return start(players, bypass, null, true);
     }
 
     /**
@@ -160,7 +169,7 @@ final class SmashManager implements Listener {
         SmashStadium stadium = stadiums.get(stadiumName);
         if (stadium == null || !stadiums.canTest(player, stadium)) return "No Slam stadium of yours called " + stadiumName + ".";
         if (!stadium.isComplete()) return stadium.name + " isn't finished yet. Still missing: " + String.join(", ", stadium.missingParts()) + ".";
-        return start(List.of(player), true, stadium);
+        return start(List.of(player), true, stadium, false);
     }
 
     /** The finished stadiums this player may try with /testmatch (their own, or any for a reviewer). */
@@ -169,7 +178,7 @@ final class SmashManager implements Listener {
     }
 
     /** Starts Smash, optionally forced onto one stadium (a test game: it plays even if the stadium isn't approved yet). */
-    private String start(List<Player> players, boolean bypass, SmashStadium forced) {
+    private String start(List<Player> players, boolean bypass, SmashStadium forced, boolean teamGame) {
         List<Player> ready = players.stream()
                 .filter(p -> p.isOnline() && !matches.isInMatch(p.getUniqueId()) && !matches.isWatching(p.getUniqueId()))
                 .toList();
@@ -186,6 +195,16 @@ final class SmashManager implements Listener {
 
         Game game = new Game(stadium);
         games.add(game);
+        game.teamGame = teamGame;
+        if (teamGame) {
+            List<Player> shuffled = new ArrayList<>(ready);
+            java.util.Collections.shuffle(shuffled);
+            boolean redFirst = new java.util.Random().nextBoolean(); // who gets the extra player
+            for (int i = 0; i < shuffled.size(); i++) {
+                boolean red = (i % 2 == 0) == redFirst;
+                game.teams.put(shuffled.get(i).getUniqueId(), red ? Match.Team.RED : Match.Team.BLUE);
+            }
+        }
 
         Location facing = stadium.wallMiddle();
         double radius = 2.5;
@@ -208,7 +227,12 @@ final class SmashManager implements Listener {
             p.setGameMode(GameMode.ADVENTURE);
             p.showBossBar(game.bar);
             p.sendMessage(Component.text("Slam has started on " + stadium.name + "! Hit the ball against the wall, "
-                    + "but never twice in a row. Last player standing wins.", NamedTextColor.GREEN));
+                    + "but never twice in a row. " + (teamGame ? "Your team shares its letters." : "Last player standing wins."),
+                    NamedTextColor.GREEN));
+            if (teamGame) {
+                Match.Team team = game.teams.get(id);
+                p.sendMessage(Component.text("You are on the " + team.label + " team!", team.color, TextDecoration.BOLD));
+            }
         }
 
         game.ball = matches.createBallEntity(game.spawn.clone().add(0, 1, 0),
@@ -442,7 +466,7 @@ final class SmashManager implements Listener {
             double mine = player.getLocation().distance(centre);
             // Stealing the ball is only a warning while 3 or more players are left; with 2 left it is allowed.
             for (UUID otherId : game.alive.size() > 2 ? game.alive : Set.<UUID>of()) {
-                if (otherId.equals(id)) continue;
+                if (otherId.equals(id) || sameTeam(game, id, otherId)) continue;
                 Player other = Bukkit.getPlayer(otherId);
                 if (other == null || !other.getWorld().equals(centre.getWorld())) continue;
                 double theirs = other.getLocation().distance(centre);
@@ -467,16 +491,22 @@ final class SmashManager implements Listener {
 
     /** Gives a warning (the next letter of SLAM). Returns true if that completed the word and put the player out. */
     private boolean warn(Game game, Player player, String reason) {
-        int count = game.warnings.merge(player.getUniqueId(), 1, Integer::sum);
+        Match.Team team = game.teams.get(player.getUniqueId());
+        int count = team != null ? game.teamWarnings.merge(team, 1, Integer::sum)
+                : game.warnings.merge(player.getUniqueId(), 1, Integer::sum);
         updateSidebar(game);
+        if (count >= MAX_WARNINGS && team != null) {
+            eliminateTeam(game, team, player.getName() + ": " + reason);
+            return true;
+        }
         if (count >= MAX_WARNINGS) {
             eliminate(game, player, "spelled " + WORD + " (" + reason + ")");
             return true;
         }
         player.sendMessage(Component.text("Warning " + letters(count) + ": " + reason + ". Spell " + WORD + " and you're out.",
                 NamedTextColor.RED, TextDecoration.BOLD));
-        broadcastExcept(game, player, Component.text(player.getName() + " got a warning: " + letters(count),
-                NamedTextColor.YELLOW));
+        String got = team != null ? " got the " + team.label + " team a letter: " : " got a warning: ";
+        broadcastExcept(game, player, Component.text(player.getName() + got + letters(count), NamedTextColor.YELLOW));
         return false;
     }
 
@@ -506,12 +536,16 @@ final class SmashManager implements Listener {
         Objective objective = game.board.getObjective("slam");
         if (objective == null) return;
         int line = game.everyone.size();
-        for (UUID id : game.everyone) {
+        List<UUID> order = new ArrayList<>(game.everyone);
+        if (game.teamGame) order.sort(java.util.Comparator.comparing(game.teams::get)); // teammates listed together
+        for (UUID id : order) {
             String name = game.names.get(id);
             Score score = objective.getScore(name);
-            score.setScore(line--); // keeps the players in the order they joined
-            score.customName(Component.text(name + ": " + letters(game.warnings.getOrDefault(id, 0)),
-                    game.alive.contains(id) ? NamedTextColor.WHITE : NamedTextColor.DARK_GRAY));
+            score.setScore(line--);
+            Match.Team team = game.teams.get(id);
+            int count = team != null ? game.teamWarnings.getOrDefault(team, 0) : game.warnings.getOrDefault(id, 0);
+            score.customName(Component.text(name + ": " + letters(count),
+                    !game.alive.contains(id) ? NamedTextColor.DARK_GRAY : team != null ? team.color : NamedTextColor.WHITE));
         }
     }
 
@@ -530,7 +564,7 @@ final class SmashManager implements Listener {
         player.sendMessage(Component.text("You are out: " + reason + ".", NamedTextColor.RED, TextDecoration.BOLD));
         broadcast(game, message);
 
-        if (game.alive.size() <= 1) {
+        if (decided(game)) {
             finish(game);
         } else {
             updateBar(game);
@@ -540,6 +574,30 @@ final class SmashManager implements Listener {
             }
             resetAndServe(game);
         }
+    }
+
+    /** A team that spelled SLAM goes out together. */
+    private void eliminateTeam(Game game, Match.Team team, String reason) {
+        broadcast(game, Component.text("The " + team.label + " team spelled " + WORD + " and is out! (" + reason + ")",
+                team.color, TextDecoration.BOLD));
+        for (Player p : players(game)) {
+            UUID id = p.getUniqueId();
+            if (game.teams.get(id) != team) continue;
+            game.alive.remove(id);
+            byPlayer.remove(id);
+            release(game, p);
+        }
+        finish(game); // there are only two teams, so the game is over
+    }
+
+    /** Whether only one player (or, in Team Slam, one team) is left. */
+    private boolean decided(Game game) {
+        if (!game.teamGame) return game.alive.size() <= 1;
+        return game.alive.stream().map(game.teams::get).distinct().count() <= 1;
+    }
+
+    private boolean sameTeam(Game game, UUID a, UUID b) {
+        return game.teamGame && game.teams.get(a) == game.teams.get(b);
     }
 
     private void resetAndServe(Game game) {
@@ -562,6 +620,14 @@ final class SmashManager implements Listener {
         Component message = winner != null
                 ? Component.text(winner.getName() + " wins Slam!", NamedTextColor.GOLD, TextDecoration.BOLD)
                 : Component.text("Slam ended with no winner.", NamedTextColor.YELLOW);
+        List<Player> winners = new ArrayList<>();
+        if (game.teamGame) {
+            winners.addAll(players(game));
+            if (!winners.isEmpty()) {
+                Match.Team team = game.teams.get(winners.get(0).getUniqueId());
+                message = Component.text(team.label + " team wins Team Slam!", team.color, TextDecoration.BOLD);
+            }
+        }
         List<Player> everyone = new ArrayList<>();
         for (UUID id : game.everyone) {
             Player p = Bukkit.getPlayer(id);
@@ -575,7 +641,8 @@ final class SmashManager implements Listener {
         games.remove(game);
 
         // "You won!", fireworks around the winner (once they are back where they were), and the level up sound.
-        celebration.finish(everyone, winner);
+        if (game.teamGame) celebration.finish(everyone, winners);
+        else celebration.finish(everyone, winner);
     }
 
     /** Puts a player back: their old game mode and the place they were before. */
@@ -646,7 +713,7 @@ final class SmashManager implements Listener {
 
     private void updateBar(Game game) {
         int left = game.alive.size();
-        game.bar.name(Component.text("Slam - " + left + " player" + (left == 1 ? "" : "s") + " left",
+        game.bar.name(Component.text((game.teamGame ? "Team Slam - " : "Slam - ") + left + " player" + (left == 1 ? "" : "s") + " left",
                 NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD));
         game.bar.progress(Math.max(0.0f, Math.min(1.0f, left / (float) Math.max(1, game.everyone.size()))));
     }

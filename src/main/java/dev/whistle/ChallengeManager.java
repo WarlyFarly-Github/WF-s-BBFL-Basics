@@ -47,6 +47,7 @@ final class ChallengeManager implements CommandExecutor, TabCompleter, Listener 
     enum Challenge {
         DUELS("Duels", "1v1, 5 minutes"),
         SMASH("Slam", "hit the ball against the wall, 2-" + SmashManager.MAX_PLAYERS + " players"),
+        TEAMSLAM("Team Slam", "two teams, each spelling SLAM together, 2-" + SmashManager.MAX_PLAYERS + " players"),
         ONEBOUNCE("One-Bounce", "punch the ball to others, one bounce only, 2-" + OneBounceManager.MAX_PLAYERS + " players"),
         COLORCOVER("Color Cover", "paint the arena in your team's colour with your football, 2-" + ColorCoverManager.MAX_PLAYERS + " players"),
         HOTPOTATO("Hot Potato", "kick the ticking bomb away on a slippery floor, 2-" + HotPotatoManager.MAX_PLAYERS + " players"),
@@ -93,6 +94,7 @@ final class ChallengeManager implements CommandExecutor, TabCompleter, Listener 
     private static final int SLOT_ONEBOUNCE = 3;
     private static final int SLOT_SMASH = 5;
     private static final int SLOT_COLORCOVER = 7;
+    private static final int SLOT_TEAMSLAM = 13;   // ...Team Slam, in the middle...
     private static final int SLOT_HOTPOTATO = 21;  // ...bottom row: the two newer ones, with Back in the corner
     private static final int SLOT_ROULETTE = 23;
     private static final int SLOT_PREVIOUS = 21;
@@ -243,6 +245,9 @@ final class ChallengeManager implements CommandExecutor, TabCompleter, Listener 
         inventory.setItem(SLOT_SMASH, button(sulfurWall(), Challenge.SMASH.label, NamedTextColor.GOLD,
                 plain(Challenge.SMASH.description, NamedTextColor.GRAY),
                 plain("Click to select", NamedTextColor.YELLOW)));
+        inventory.setItem(SLOT_TEAMSLAM, button(Material.SHIELD, Challenge.TEAMSLAM.label, NamedTextColor.GOLD,
+                plain(Challenge.TEAMSLAM.description, NamedTextColor.GRAY),
+                plain("Click to select", NamedTextColor.YELLOW)));
         inventory.setItem(SLOT_COLORCOVER, button(Material.PAINTING, Challenge.COLORCOVER.label, NamedTextColor.GOLD,
                 plain(Challenge.COLORCOVER.description, NamedTextColor.GRAY),
                 plain("Click to select", NamedTextColor.YELLOW)));
@@ -370,9 +375,10 @@ final class ChallengeManager implements CommandExecutor, TabCompleter, Listener 
             }
             case SELECT -> {
                 if (slot == SLOT_DUELS || slot == SLOT_ONEBOUNCE || slot == SLOT_SMASH || slot == SLOT_COLORCOVER
-                        || slot == SLOT_HOTPOTATO || slot == SLOT_ROULETTE) {
+                        || slot == SLOT_HOTPOTATO || slot == SLOT_ROULETTE || slot == SLOT_TEAMSLAM) {
                     Challenge game = slot == SLOT_DUELS ? Challenge.DUELS
                             : slot == SLOT_ONEBOUNCE ? Challenge.ONEBOUNCE
+                            : slot == SLOT_TEAMSLAM ? Challenge.TEAMSLAM
                             : slot == SLOT_COLORCOVER ? Challenge.COLORCOVER
                             : slot == SLOT_HOTPOTATO ? Challenge.HOTPOTATO
                             : slot == SLOT_ROULETTE ? Challenge.ROULETTE : Challenge.SMASH;
@@ -525,7 +531,7 @@ final class ChallengeManager implements CommandExecutor, TabCompleter, Listener 
     static int maxPlayers(Challenge game) {
         return switch (game) {
             case DUELS -> 2;
-            case SMASH -> SmashManager.MAX_PLAYERS;
+            case SMASH, TEAMSLAM -> SmashManager.MAX_PLAYERS;
             case ONEBOUNCE -> OneBounceManager.MAX_PLAYERS;
             case COLORCOVER -> ColorCoverManager.MAX_PLAYERS;
             case HOTPOTATO -> HotPotatoManager.MAX_PLAYERS;
@@ -543,6 +549,7 @@ final class ChallengeManager implements CommandExecutor, TabCompleter, Listener 
             return players.size() == 2 ? matches.startDuel(players.get(0), players.get(1)) : "Duels needs exactly 2 players.";
         }
         return switch (game) {
+            case TEAMSLAM -> smash.startTeams(players, false);
             case ONEBOUNCE -> oneBounce.start(players, false);
             case COLORCOVER -> colorCover.start(players, false);
             case HOTPOTATO -> hotPotato.start(players, false);
@@ -578,6 +585,7 @@ final class ChallengeManager implements CommandExecutor, TabCompleter, Listener 
             return;
         }
         String problem = switch (game) {
+            case TEAMSLAM -> smash.startTeams(players, bypass);
             case ONEBOUNCE -> oneBounce.start(players, bypass);
             case COLORCOVER -> colorCover.start(players, bypass);
             case HOTPOTATO -> hotPotato.start(players, bypass);

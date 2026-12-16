@@ -33,7 +33,7 @@ commands:
     usage: /slamstadium <create|delete|list|info|edit|confirm|bounds|wallpoint1|wallpoint2|wallheight|wallfront|stadiumpos1|stadiumpos2|submit|approve|accept|reject|pending|move>
     permission: wfsbbfl.smashstadium
   challenge:
-    description: Open the challenge menu (Duels, Slam, One-Bounce, Color Cover).
+    description: Open the challenge menu (Duels, Slam, Team Slam, One-Bounce, Color Cover).
     usage: /challenge [accept|decline|start|bypass]
   training:
     description: Open the training menu (Free Play and Dodge) to practise on your own.

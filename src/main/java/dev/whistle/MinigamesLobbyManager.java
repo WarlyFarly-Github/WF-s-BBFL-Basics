@@ -353,11 +353,11 @@ final class MinigamesLobbyManager implements CommandExecutor, TabCompleter, List
         updateBar(waiting);
     }
 
-    /** Three random challenges for the people waiting. Duels is only ever played through /challenge, never from here. */
+    /** Three random challenges for the people waiting. Duels and free-for-all Slam are only played through /challenge. */
     private void startVote(List<Player> waiting) {
         List<ChallengeManager.Challenge> eligible = new ArrayList<>();
         for (ChallengeManager.Challenge game : ChallengeManager.Challenge.values()) {
-            if (game == ChallengeManager.Challenge.DUELS) continue;
+            if (game == ChallengeManager.Challenge.DUELS || game == ChallengeManager.Challenge.SMASH) continue;
             eligible.add(game);
         }
         Collections.shuffle(eligible, random);
