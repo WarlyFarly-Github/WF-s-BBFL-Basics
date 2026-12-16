@@ -69,9 +69,10 @@ final class TrainingManager implements CommandExecutor, TabCompleter, Listener {
 
     private enum Mode { FREE_PLAY, DODGE }
 
-    private enum MenuType { MODE, STADIUMS, INVITE }
+    private enum MenuType { MODE, STADIUMS, INVITE, SLAM_STADIUMS }
 
     private static final int SLOT_FREE_PLAY = 11;
+    private static final int SLOT_SLAM = 13;
     private static final int SLOT_DODGE = 15;
     private static final int SLOT_PREVIOUS = 21;
     private static final int SLOT_NEXT = 23;
@@ -219,6 +220,7 @@ final class TrainingManager implements CommandExecutor, TabCompleter, Listener {
     private final JavaPlugin plugin;
     private final MatchManager matches;
     private final StadiumManager stadiums;
+    private final SmashManager slam; // Slam Training is run by the Slam code, on Slam stadiums
     private final NamespacedKey itemKey;
     private final Random random = new Random();
     private final List<Session> all = new ArrayList<>();
@@ -226,7 +228,8 @@ final class TrainingManager implements CommandExecutor, TabCompleter, Listener {
     private final Map<UUID, Invite> invites = new HashMap<>();
     private final BlockData obstacleBlock = Material.RED_CONCRETE.createBlockData(); // what Bedrock players see
 
-    TrainingManager(JavaPlugin plugin, MatchManager matches, StadiumManager stadiums) {
+    TrainingManager(JavaPlugin plugin, MatchManager matches, StadiumManager stadiums, SmashManager slam) {
+        this.slam = slam;
         this.plugin = plugin;
         this.matches = matches;
         this.stadiums = stadiums;
@@ -334,6 +337,11 @@ final class TrainingManager implements CommandExecutor, TabCompleter, Listener {
                 plain("in the stadium of your choice. Goals count, and you", NamedTextColor.GRAY),
                 plain("can invite friends to play with you.", NamedTextColor.GRAY),
                 plain("Click to select", NamedTextColor.YELLOW)));
+        inventory.setItem(SLOT_SLAM, button(Material.TARGET, "Slam Training", NamedTextColor.GOLD,
+                plain("Hit the ball against the wall on your own", NamedTextColor.GRAY),
+                plain("and count your hits. Two warnings and", NamedTextColor.GRAY),
+                plain("it's over.", NamedTextColor.GRAY),
+                plain("Click to select", NamedTextColor.YELLOW)));
         inventory.setItem(SLOT_DODGE, button(Material.FEATHER, "Dodge", NamedTextColor.GOLD,
                 plain("Dribble to the goal past sliding obstacles.", NamedTextColor.GRAY),
                 plain("If you or the ball touch one it resets; score and", NamedTextColor.GRAY),
@@ -373,6 +381,43 @@ final class TrainingManager implements CommandExecutor, TabCompleter, Listener {
         }
         addPaging(inventory, pages);
         player.openInventory(inventory);
+    }
+
+    private void openSlamMenu(Player player, int page) {
+        List<SmashStadium> available = slam.trainingStadiums();
+        int pages = Math.max(1, (available.size() + PAGE_SIZE - 1) / PAGE_SIZE);
+        page = Math.max(1, Math.min(page, pages));
+
+        Gui holder = new Gui(MenuType.SLAM_STADIUMS, null, page, pages);
+        Inventory inventory = newMenu(holder, "Slam Training - Choose Stadium");
+        for (int i = 0; i < PAGE_SIZE; i++) {
+            int index = (page - 1) * PAGE_SIZE + i;
+            if (index >= available.size()) break;
+            SmashStadium stadium = available.get(index);
+            ItemStack item = button(Material.TARGET, stadium.name, NamedTextColor.GOLD,
+                    slam.stadiumInUse(stadium) ? plain("In use right now", NamedTextColor.RED)
+                            : plain("Click to train here", NamedTextColor.YELLOW));
+            ItemMeta meta = item.getItemMeta();
+            meta.getPersistentDataContainer().set(itemKey, PersistentDataType.STRING, "slam:" + stadium.name);
+            item.setItemMeta(meta);
+            inventory.setItem(i, item);
+        }
+        if (available.isEmpty()) {
+            inventory.setItem(13, button(Material.BARRIER, "No stadiums yet", NamedTextColor.RED,
+                    plain("An operator needs to finish a Slam stadium first.", NamedTextColor.GRAY)));
+        }
+        addPaging(inventory, pages);
+        player.openInventory(inventory);
+    }
+
+    private void beginSlam(Player player, String stadiumName) {
+        UUID id = player.getUniqueId();
+        if (byPlayer.containsKey(id) || matches.isInMatch(id) || matches.isWatching(id) || matches.inLobby(id)) {
+            error(player, "You can't start training right now.");
+            return;
+        }
+        String problem = slam.startTraining(player, stadiumName);
+        if (problem != null) error(player, problem);
     }
 
     /** The host's list of players to invite to their Free Play. */
@@ -427,6 +472,7 @@ final class TrainingManager implements CommandExecutor, TabCompleter, Listener {
 
         if (menu.type == MenuType.MODE) {
             if (slot == SLOT_FREE_PLAY) later(() -> openStadiumMenu(player, Mode.FREE_PLAY, 1));
+            else if (slot == SLOT_SLAM) later(() -> openSlamMenu(player, 1));
             else if (slot == SLOT_DODGE) later(() -> openStadiumMenu(player, Mode.DODGE, 1));
             return;
         }
@@ -441,6 +487,7 @@ final class TrainingManager implements CommandExecutor, TabCompleter, Listener {
             if (target >= 1 && target <= menu.pages) {
                 later(() -> {
                     if (menu.type == MenuType.INVITE) openInviteMenu(player, target);
+                    else if (menu.type == MenuType.SLAM_STADIUMS) openSlamMenu(player, target);
                     else openStadiumMenu(player, menu.mode, target);
                 });
             }
@@ -449,7 +496,12 @@ final class TrainingManager implements CommandExecutor, TabCompleter, Listener {
             if (clicked == null || !clicked.hasItemMeta()) return;
             String key = clicked.getItemMeta().getPersistentDataContainer().get(itemKey, PersistentDataType.STRING);
             if (key == null) return;
-            if (menu.type == MenuType.STADIUMS && key.startsWith("stadium:")) {
+            if (menu.type == MenuType.SLAM_STADIUMS && key.startsWith("slam:")) {
+                later(() -> {
+                    player.closeInventory();
+                    beginSlam(player, key.substring("slam:".length()));
+                });
+            } else if (menu.type == MenuType.STADIUMS && key.startsWith("stadium:")) {
                 Stadium stadium = stadiums.get(key.substring("stadium:".length()));
                 later(() -> {
                     player.closeInventory();

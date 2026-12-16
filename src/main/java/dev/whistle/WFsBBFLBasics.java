@@ -163,7 +163,7 @@ public final class WFsBBFLBasics extends JavaPlugin implements Listener {
         stadiums.addPendingSource("Hot Potato", "hotpotato", "hpstadium", hotPotatoStadiums::pendingNames);
         getServer().getPluginManager().registerEvents(hotPotato, this);
 
-        TrainingManager training = new TrainingManager(this, matches, stadiums);
+        TrainingManager training = new TrainingManager(this, matches, stadiums, smash);
         PluginCommand trainingCommand = getCommand("training");
         if (trainingCommand != null) {
             trainingCommand.setExecutor(training);

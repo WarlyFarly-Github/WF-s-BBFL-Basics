@@ -9,13 +9,24 @@ import net.kyori.adventure.title.Title;
 import org.bukkit.Bukkit;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
+import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.Player;
 import org.bukkit.entity.SulfurCube;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
+import org.bukkit.event.inventory.InventoryClickEvent;
+import org.bukkit.event.player.PlayerDropItemEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
+import org.bukkit.event.player.PlayerSwapHandItemsEvent;
 import org.bukkit.event.player.PlayerMoveEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.inventory.EquipmentSlot;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.persistence.PersistentDataType;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.scoreboard.Criteria;
@@ -51,6 +62,8 @@ final class SmashManager implements Listener {
     private static final int WALL_TIMEOUT_TICKS = 160;  // 8 seconds for a hit ball to reach the wall
     private static final int IDLE_RESET_TICKS = 400;    // a ball nobody touches for 20 seconds goes back to the middle
     private static final String WORD = "SLAM";
+    private static final int TRAINING_WARNINGS = 2;
+    private static final int STOP_SLOT = 5; // the red concrete, in the same slot as in the other training modes
     private static final int MAX_WARNINGS = WORD.length(); // one warning per letter
     private static final int STALL_GRACE_TICKS = 12;      // a fresh hit gets this long before it can count as stalled
     private static final int STALL_TICKS = 15;            // this long barely moving after a hit = the ball lost its momentum
@@ -79,6 +92,10 @@ final class SmashManager implements Listener {
         private final Map<UUID, Match.Team> teams = new HashMap<>();
         private final Map<Match.Team, Integer> teamWarnings = new HashMap<>();
         private boolean teamGame;
+        /** Slam Training: one player, counting the hits that reach the wall, with two strikes instead of the word. */
+        private boolean training;
+        private int hits;
+        private ItemStack savedItem; // what was in the hotbar slot the red concrete takes
         private final Map<UUID, Long> lastHit = new HashMap<>();
         private final BossBar bar = BossBar.bossBar(Component.empty(), 1.0f, BossBar.Color.PURPLE, BossBar.Overlay.PROGRESS);
         private final Location spawn;
@@ -110,6 +127,7 @@ final class SmashManager implements Listener {
     private final MatchManager matches;
     private final SmashStadiums stadiums;
     private final Celebration celebration;
+    private final NamespacedKey stopKey;
     private final Map<UUID, Game> byPlayer = new HashMap<>();
     private final List<Game> games = new ArrayList<>();
 
@@ -118,6 +136,20 @@ final class SmashManager implements Listener {
         this.celebration = celebration;
         this.matches = matches;
         this.stadiums = stadiums;
+        this.stopKey = new NamespacedKey(plugin, "slam_training_stop");
+    }
+
+    /** The stadiums Slam Training can be played on. */
+    List<SmashStadium> trainingStadiums() {
+        return stadiums.all().stream().filter(s -> s.isComplete() && s.isApproved()).toList();
+    }
+
+    /** /training: Slam Training for one player on the chosen stadium. Returns a problem, or null once it has started. */
+    String startTraining(Player player, String stadiumName) {
+        SmashStadium stadium = stadiums.get(stadiumName);
+        if (stadium == null || !stadium.isComplete() || !stadium.isApproved()) return "That stadium can't be used for training.";
+        if (stadiumInUse(stadium)) return stadium.name + " is being used right now.";
+        return start(List.of(player), true, stadium, false, true);
     }
 
     /** True while a game is being played on this stadium (it is only switched to its copy in the Stadium World once the game is over). */
@@ -153,12 +185,12 @@ final class SmashManager implements Listener {
 
     /** With bypass (operators only, from /challenge bypass) the game can start with a single player. */
     String start(List<Player> players, boolean bypass) {
-        return start(players, bypass, null, false);
+        return start(players, bypass, null, false, false);
     }
 
     /** Team Slam: two random teams, each sharing its letters. */
     String startTeams(List<Player> players, boolean bypass) {
-        return start(players, bypass, null, true);
+        return start(players, bypass, null, true, false);
     }
 
     /**
@@ -169,7 +201,7 @@ final class SmashManager implements Listener {
         SmashStadium stadium = stadiums.get(stadiumName);
         if (stadium == null || !stadiums.canTest(player, stadium)) return "No Slam stadium of yours called " + stadiumName + ".";
         if (!stadium.isComplete()) return stadium.name + " isn't finished yet. Still missing: " + String.join(", ", stadium.missingParts()) + ".";
-        return start(List.of(player), true, stadium, false);
+        return start(List.of(player), true, stadium, false, false);
     }
 
     /** The finished stadiums this player may try with /testmatch (their own, or any for a reviewer). */
@@ -178,7 +210,8 @@ final class SmashManager implements Listener {
     }
 
     /** Starts Smash, optionally forced onto one stadium (a test game: it plays even if the stadium isn't approved yet). */
-    private String start(List<Player> players, boolean bypass, SmashStadium forced, boolean teamGame) {
+    private String start(List<Player> players, boolean bypass, SmashStadium forced, boolean teamGame,
+                         boolean training) {
         List<Player> ready = players.stream()
                 .filter(p -> p.isOnline() && !matches.isInMatch(p.getUniqueId()) && !matches.isWatching(p.getUniqueId()))
                 .toList();
@@ -196,6 +229,7 @@ final class SmashManager implements Listener {
         Game game = new Game(stadium);
         games.add(game);
         game.teamGame = teamGame;
+        game.training = training;
         if (teamGame) {
             List<Player> shuffled = new ArrayList<>(ready);
             java.util.Collections.shuffle(shuffled);
@@ -226,7 +260,13 @@ final class SmashManager implements Listener {
             p.teleport(spot);
             p.setGameMode(GameMode.ADVENTURE);
             p.showBossBar(game.bar);
-            p.sendMessage(Component.text("Slam has started on " + stadium.name + "! Hit the ball against the wall, "
+            if (training) {
+                ItemStack old = p.getInventory().getItem(STOP_SLOT);
+                game.savedItem = old == null ? null : old.clone();
+                p.getInventory().setItem(STOP_SLOT, stopItem());
+                p.sendMessage(Component.text("Slam Training on " + stadium.name + "! Hit the ball against the wall as often "
+                        + "as you can. Two warnings and it's over. Right-click the red concrete to stop.", NamedTextColor.GREEN));
+            } else p.sendMessage(Component.text("Slam has started on " + stadium.name + "! Hit the ball against the wall, "
                     + "but never twice in a row. " + (teamGame ? "Your team shares its letters." : "Last player standing wins."),
                     NamedTextColor.GREEN));
             if (teamGame) {
@@ -321,7 +361,13 @@ final class SmashManager implements Listener {
                 game.pending = null; // that hit reached the wall, so it counts
                 game.stalledTicks = 0;
                 game.lastActivity = game.tick;
-                for (Player p : players(game)) p.sendActionBar(Component.text("Wall hit!", NamedTextColor.GREEN, TextDecoration.BOLD));
+                String wall = "Wall hit!";
+                if (game.training) {
+                    wall += " " + ++game.hits;
+                    updateSidebar(game);
+                    updateBar(game);
+                }
+                for (Player p : players(game)) p.sendActionBar(Component.text(wall, NamedTextColor.GREEN, TextDecoration.BOLD));
             } else if (game.tick - game.pendingSince > WALL_TIMEOUT_TICKS) {
                 Player hitter = Bukkit.getPlayer(game.pending);
                 if (hitter != null) fail(game, hitter, "the ball never reached the wall");
@@ -453,7 +499,7 @@ final class SmashManager implements Listener {
         game.lastActivity = game.tick;
 
         // Hitting it again after that half second, with nobody else in between: a letter, and a new serve.
-        if (id.equals(game.lastHitter) && !tap) {
+        if (!game.training && id.equals(game.lastHitter) && !tap) {
             fail(game, player, "you hit the ball twice in a row");
             return;
         }
@@ -495,6 +541,15 @@ final class SmashManager implements Listener {
         int count = team != null ? game.teamWarnings.merge(team, 1, Integer::sum)
                 : game.warnings.merge(player.getUniqueId(), 1, Integer::sum);
         updateSidebar(game);
+        if (game.training) {
+            if (count >= TRAINING_WARNINGS) {
+                eliminate(game, player, reason);
+                return true;
+            }
+            player.sendMessage(Component.text("Warning " + strikes(count) + ": " + reason + ". One more and it's over.",
+                    NamedTextColor.RED, TextDecoration.BOLD));
+            return false;
+        }
         if (count >= MAX_WARNINGS && team != null) {
             eliminateTeam(game, team, player.getName() + ": " + reason);
             return true;
@@ -523,9 +578,15 @@ final class SmashManager implements Listener {
         return WORD.substring(0, shown) + "*".repeat(WORD.length() - shown);
     }
 
+    /** Slam Training's warnings, with no word: "**", then "X*", then "XX". */
+    private static String strikes(int warnings) {
+        int shown = Math.min(warnings, TRAINING_WARNINGS);
+        return "X".repeat(shown) + "*".repeat(TRAINING_WARNINGS - shown);
+    }
+
     private void createSidebar(Game game) {
         Objective objective = game.board.registerNewObjective("slam", Criteria.DUMMY,
-                Component.text(WORD, NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD));
+                Component.text(game.training ? "Slam Training" : WORD, NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD));
         objective.numberFormat(NumberFormat.blank()); // no red score numbers beside the names
         objective.setDisplaySlot(DisplaySlot.SIDEBAR);
         updateSidebar(game);
@@ -544,8 +605,13 @@ final class SmashManager implements Listener {
             score.setScore(line--);
             Match.Team team = game.teams.get(id);
             int count = team != null ? game.teamWarnings.getOrDefault(team, 0) : game.warnings.getOrDefault(id, 0);
-            score.customName(Component.text(name + ": " + letters(count),
+            score.customName(Component.text(name + ": " + (game.training ? strikes(count) : letters(count)),
                     !game.alive.contains(id) ? NamedTextColor.DARK_GRAY : team != null ? team.color : NamedTextColor.WHITE));
+        }
+        if (game.training) {
+            Score hits = objective.getScore("#hits");
+            hits.setScore(0);
+            hits.customName(Component.text("Hits: " + game.hits, NamedTextColor.GREEN));
         }
     }
 
@@ -553,7 +619,12 @@ final class SmashManager implements Listener {
 
     private void eliminate(Game game, Player player, String reason) {
         UUID id = player.getUniqueId();
-        if (!game.alive.remove(id)) return;
+        if (!game.alive.contains(id)) return;
+        if (game.training) {
+            finishTraining(game, player, reason);
+            return;
+        }
+        game.alive.remove(id);
         updateSidebar(game);
         byPlayer.remove(id);
         release(game, player);
@@ -574,6 +645,17 @@ final class SmashManager implements Listener {
             }
             resetAndServe(game);
         }
+    }
+
+    private void finishTraining(Game game, Player player, String reason) {
+        if (game.task != null) game.task.cancel();
+        if (game.ball != null) game.ball.remove();
+        game.alive.clear();
+        byPlayer.remove(player.getUniqueId());
+        games.remove(game);
+        release(game, player);
+        player.sendMessage(Component.text("Slam Training over (" + reason + "): " + game.hits + " hit" + (game.hits == 1 ? "" : "s") + ".",
+                NamedTextColor.GOLD, TextDecoration.BOLD));
     }
 
     /** A team that spelled SLAM goes out together. */
@@ -648,6 +730,7 @@ final class SmashManager implements Listener {
     /** Puts a player back: their old game mode and the place they were before. */
     private void release(Game game, Player player) {
         player.hideBossBar(game.bar);
+        if (game.training) player.getInventory().setItem(STOP_SLOT, game.savedItem);
         Scoreboard previous = game.previousBoards.get(player.getUniqueId());
         if (previous != null) player.setScoreboard(previous);
         GameMode mode = game.modes.get(player.getUniqueId());
@@ -660,7 +743,7 @@ final class SmashManager implements Listener {
     boolean leave(Player player) {
         Game game = byPlayer.get(player.getUniqueId());
         if (game == null) return false;
-        eliminate(game, player, "left the game");
+        eliminate(game, player, game.training ? "stopped" : "left the game");
         return true;
     }
 
@@ -698,6 +781,50 @@ final class SmashManager implements Listener {
         }
     }
 
+    // ------------------------------------------------------------------ the training stop item
+
+    private ItemStack stopItem() {
+        ItemStack item = new ItemStack(Material.RED_CONCRETE);
+        ItemMeta meta = item.getItemMeta();
+        meta.displayName(Component.text("Stop Training", NamedTextColor.RED, TextDecoration.BOLD)
+                .decoration(TextDecoration.ITALIC, false));
+        meta.getPersistentDataContainer().set(stopKey, PersistentDataType.BYTE, (byte) 1);
+        item.setItemMeta(meta);
+        return item;
+    }
+
+    private boolean isStopItem(ItemStack item) {
+        return item != null && item.hasItemMeta() && item.getItemMeta().getPersistentDataContainer().has(stopKey);
+    }
+
+    @EventHandler
+    public void onStopUse(PlayerInteractEvent event) {
+        if (event.getHand() != EquipmentSlot.HAND || !isStopItem(event.getItem())) return;
+        if (event.getAction() != Action.RIGHT_CLICK_AIR && event.getAction() != Action.RIGHT_CLICK_BLOCK) return;
+        event.setCancelled(true); // the concrete is never placed
+        Player player = event.getPlayer();
+        Game game = byPlayer.get(player.getUniqueId());
+        if (game != null && game.training) leave(player);
+        else player.getInventory().setItem(event.getHand(), null); // left over from a session that is long gone
+    }
+
+    @EventHandler
+    public void onStopDrop(PlayerDropItemEvent event) {
+        if (isStopItem(event.getItemDrop().getItemStack())) event.setCancelled(true);
+    }
+
+    @EventHandler
+    public void onStopSwap(PlayerSwapHandItemsEvent event) {
+        if (isStopItem(event.getMainHandItem()) || isStopItem(event.getOffHandItem())) event.setCancelled(true);
+    }
+
+    @EventHandler
+    public void onStopMove(InventoryClickEvent event) {
+        Game game = byPlayer.get(event.getWhoClicked().getUniqueId());
+        if (game == null || !game.training) return;
+        if (isStopItem(event.getCurrentItem()) || event.getHotbarButton() == STOP_SLOT) event.setCancelled(true);
+    }
+
     // ------------------------------------------------------------------ helpers
 
     private Location ballCentre(Game game) {
@@ -713,6 +840,12 @@ final class SmashManager implements Listener {
 
     private void updateBar(Game game) {
         int left = game.alive.size();
+        if (game.training) {
+            game.bar.name(Component.text("Slam Training - " + game.hits + " hit" + (game.hits == 1 ? "" : "s"),
+                    NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD));
+            game.bar.progress(1.0f);
+            return;
+        }
         game.bar.name(Component.text((game.teamGame ? "Team Slam - " : "Slam - ") + left + " player" + (left == 1 ? "" : "s") + " left",
                 NamedTextColor.LIGHT_PURPLE, TextDecoration.BOLD));
         game.bar.progress(Math.max(0.0f, Math.min(1.0f, left / (float) Math.max(1, game.everyone.size()))));
