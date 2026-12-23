@@ -133,7 +133,8 @@ final class QuickMatchManager implements CommandExecutor, TabCompleter, Listener
 
     /** True if a lobby is waiting to start on this stadium, so nothing else may use it. */
     boolean isReserved(Stadium stadium) {
-        return lobbies.values().stream().anyMatch(l -> l.stadium == stadium);
+        // A stadium that gets its own copy per game is never "taken".
+        return !matches.stadiums().canCopy(stadium) && lobbies.values().stream().anyMatch(l -> l.stadium == stadium);
     }
 
     // ------------------------------------------------------------------ /votematch

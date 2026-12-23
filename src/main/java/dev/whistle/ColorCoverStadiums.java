@@ -47,7 +47,7 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
         this.file = new File(plugin.getDataFolder(), "colorcoverstadiums.yml");
         this.reviews = new ArenaReview(plugin, "Color Cover", "ccstadium");
         load();
-        stadiumWorld.register("Color Cover", stadiums::values);
+        stadiumWorld.register("Color Cover", stadiums::values, this::save);
         Bukkit.getScheduler().runTaskTimer(plugin, this::showParticles, 20L, 10L);
     }
 
@@ -370,7 +370,7 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
                 + "when you are done.", NamedTextColor.GREEN));
         if (wasMoved) {
             player.sendMessage(Component.text("It was in the Stadium World. Its points are back in the world you built it in; edit your "
-                    + "original build there. When it is accepted again it is copied to the Stadium World again, replacing the old copy.",
+                    + "original build there. Games use your build as it is when they start.",
                     NamedTextColor.YELLOW));
         }
         if (wasReviewed) {
@@ -483,7 +483,7 @@ final class ColorCoverStadiums implements CommandExecutor, TabCompleter {
         stadiumWorld.setPos(player, stadium, which, this::save);
     }
 
-    /** /ccstadium move <name|all>: reviewers and admins copy approved stadiums into the Stadium World. */
+    /** /ccstadium move <name|all>: no longer needed; copies are generated for each game. */
     private void move(Player player, String[] args) {
         if (args.length >= 2 && args[1].equalsIgnoreCase("all")) {
             stadiumWorld.handleMoveAll(player, stadiums.values(), this::save);

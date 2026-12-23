@@ -85,7 +85,12 @@ final class SpectatorManager implements Listener {
      * pitch). They stay members of the match: leaving, ending and game modes are handled by MatchManager.
      */
     void addSideline(Player player, Match match) {
-        if (match.stadium == null || watchers.containsKey(player.getUniqueId())) return;
+        if (match.stadium == null) return;
+        Watcher existing = watchers.get(player.getUniqueId());
+        if (existing != null) { // already in the stands: the match may have moved to its own copy of the stadium since
+            if (existing.sideline && existing.match == match && match.stadium.hasStands()) player.teleport(match.stadium.stands);
+            return;
+        }
         match.sidelineOrigins.computeIfAbsent(player.getUniqueId(), id -> player.getLocation().clone());
         Watcher watcher = new Watcher(match, null, match.sidelineOrigins.get(player.getUniqueId()), Mode.STANDS, true);
         watchers.put(player.getUniqueId(), watcher);
@@ -184,6 +189,10 @@ final class SpectatorManager implements Listener {
             return null;
         }
         if (stadiumName != null) {
+            List<String> labels = stadiumNames(running);
+            for (int i = 0; i < running.size(); i++) {
+                if (labels.get(i).equalsIgnoreCase(stadiumName)) return running.get(i);
+            }
             for (Match match : running) {
                 if (match.stadium.name.equalsIgnoreCase(stadiumName)) return match;
             }
@@ -197,7 +206,13 @@ final class SpectatorManager implements Listener {
     }
 
     private List<String> stadiumNames(List<Match> running) {
-        return running.stream().map(m -> m.stadium.name).toList();
+        List<String> labels = new java.util.ArrayList<>(); // "name", then "name#2"... for more matches on the same stadium
+        java.util.Map<String, Integer> seen = new java.util.HashMap<>();
+        for (Match match : running) {
+            int n = seen.merge(match.stadium.name, 1, Integer::sum);
+            labels.add(n == 1 ? match.stadium.name : match.stadium.name + "#" + n);
+        }
+        return labels;
     }
 
     private void switchMode(Player player, Watcher watcher, Mode mode) {
@@ -269,7 +284,7 @@ final class SpectatorManager implements Listener {
     List<String> completions(String[] args) {
         String prefix = args[args.length - 1].toLowerCase();
         List<String> options = new ArrayList<>();
-        if (args.length == 2) matches.runningMatches().forEach(m -> options.add(m.stadium.name));
+        if (args.length == 2) options.addAll(stadiumNames(matches.runningMatches()));
         if (args.length == 2 || (args.length == 3 && Mode.parse(args[1]) == null)) {
             options.add(Mode.STANDS.label);
             options.add(Mode.PITCH.label);

@@ -34,8 +34,7 @@ A Minecraft plugin by **WarlyFarly** providing basic utilities and a football ma
 | `/stadium info <name>` | View stadium information |
 | `/stadium stadiumpos1` / `stadiumpos2 [n]` | Mark two opposite corners of the box to copy to the Stadium World (required) |
 | `/stadium stadiumposfawe [n]` | Set both of those corners from your FAWE selection |
-| `/stadium accept <n>` | Reviewer: accept a stadium (same as `approve`); it is moved to the Stadium World automatically |
-| `/stadium move <n\|all>` | Reviewer/admin: copy an approved (e.g. pre-existing) stadium to the Stadium World |
+| `/stadium accept <n>` | Reviewer: accept a stadium (same as `approve`); games on it are then played on fresh copies in the Stadium World |
 | `/stadium visit <n>` | Go to a stadium, wherever it is |
 | `/stadium world` | Reviewer/admin: go to the Stadium World |
 | `/challenge` | Start a challenge |
@@ -46,14 +45,15 @@ Additional commands support player invitations and stadium goal configuration.
 
 ## Stadium World
 
-A void world (`stadium-world.name`, default `stadium_world`) that every stadium of every type (football, Slam, One-Bounce,
-Color Cover, Hot Potato) lives in once it is accepted.
+A void world (`stadium-world.name`, default `stadium_world`) where stadiums of every type (football, Slam, One-Bounce, Color Cover, Hot Potato) exist only while they are being played on.
 
-- Owners must set `stadiumpos1` and `stadiumpos2` before a stadium can be confirmed, submitted or accepted. Every point of the stadium (goals, centre, spawns, positions, bounds) has to be inside that box. The minigame commands (`/slamstadium`, `/obstadium`, `/ccstadium`, `/hpstadium`) have the same `stadiumpos1`, `stadiumpos2`, `accept` and `move`.
-- Accepting a stadium copies everything in the box (blocks, tile entities, armor stands, item frames, displays) to its own place in the Stadium World and shifts all its points there. Places never overlap, and each newly placed stadium is at least 33 chunks (528 blocks) from every other one (`stadium-world.gap` can raise this).
-- Pre-existing stadiums: set the area (reviewers can do this for any stadium), then `move <name>` or `move all`.
-- The copy runs a few milliseconds per tick, one stadium at a time. A stadium switches over only when no game is being played on it.
-- Editing a moved stadium brings its points back to your original build; accepting it again replaces the copy.
+- Mark the area to copy with `stadiumpos1` and `stadiumpos2`. Your build stays where it is and is the template.
+- When a game, test match or training starts, a copy of the box (blocks, tile entities, armor stands, item frames, displays) is generated in a free place in the Stadium World, and the game starts once it is ready.
+- Several games can be played on the same stadium at once, each on its own copy. Use `/match watch <stadium>#2` to watch the second one.
+- The copy is deleted 10 seconds after the game ends. Anyone still in it is sent back to where they were.
+- A stadium with no usable area (made before areas existed) is played where it was built, one game at a time.
+- Copies left over from a restart or crash are wiped at the next start (`plugins/<plugin>/stadium-instances.yml`).
+- Upgrading: the permanent copies made by earlier versions are deleted at the first start and the stadiums point back at their builds. Back up the Stadium World first if you edited anything inside it.
 - Blocks can't be changed in the Stadium World without `wfsbbfl.stadium.admin` (`stadium-world.protect`).
 
 ## Permissions

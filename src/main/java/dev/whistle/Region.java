@@ -58,6 +58,23 @@ final class Region {
     /** True while a copy for this stadium is queued or running (not saved). */
     boolean busy;
 
+    /** True on the region of a generated copy: it is played on as it is, never copied again. */
+    boolean instance;
+
+    /** Marks this as the region of a copy of the stadium with that area. */
+    void copyAreaFrom(Region template) {
+        posWorld = template.posWorld;
+        has1 = template.has1;
+        has2 = template.has2;
+        x1 = template.x1;
+        y1 = template.y1;
+        z1 = template.z1;
+        x2 = template.x2;
+        y2 = template.y2;
+        z2 = template.z2;
+        instance = true;
+    }
+
     boolean hasPositions() {
         return has1 && has2 && posWorld != null;
     }

@@ -226,6 +226,13 @@ final class SmashManager implements Listener {
         if (free.isEmpty()) return "No finished slam stadium is free right now, so Slam can't start.";
         SmashStadium stadium = free.get(new java.util.Random().nextInt(free.size()));
 
+        if (matches.stadiums().canCopy(stadium)) { // its own copy of the stadium first; then this runs again on it
+            return matches.stadiums().prepare(stadium, ready, java.util.Map.of(), (copy, stillHere) -> {
+                String problem = start(stillHere, bypass, copy, teamGame, training);
+                if (problem != null) stillHere.forEach(p -> p.sendMessage(Component.text(problem, NamedTextColor.RED)));
+            }, () -> { });
+        }
+
         Game game = new Game(stadium);
         games.add(game);
         game.teamGame = teamGame;

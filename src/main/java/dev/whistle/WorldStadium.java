@@ -22,6 +22,9 @@ interface WorldStadium {
 
     Region region();
 
+    /** A separate stadium with the same settings and points, to be relocated into a generated copy. */
+    WorldStadium copy();
+
     UUID ownerId();
 
     boolean isConfirmed();

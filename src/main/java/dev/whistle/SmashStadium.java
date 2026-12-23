@@ -69,6 +69,20 @@ final class SmashStadium implements WorldStadium {
     }
 
     @Override
+    public SmashStadium copy() {
+        SmashStadium copy = new SmashStadium(name);
+        copy.review.status = review.status;
+        copy.review.owner = review.owner;
+        copy.confirmed = confirmed;
+        copy.bounds.addAll(bounds);
+        copy.wall1 = wall1;
+        copy.wall2 = wall2;
+        copy.wallHeight = wallHeight;
+        copy.frontSide = frontSide;
+        return copy;
+    }
+
+    @Override
     public void relocate(UnaryOperator<Location> mapper) {
         bounds.replaceAll(mapper);
         if (wall1 != null) wall1 = mapper.apply(wall1);

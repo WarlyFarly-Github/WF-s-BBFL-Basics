@@ -184,6 +184,12 @@ final class OneBounceManager implements Listener {
                     .filter(st -> games.stream().noneMatch(g -> g.stadium == st)).toList();
             if (free.isEmpty()) return "Every One-Bounce stadium is in use right now, so One-Bounce can't start.";
             OneBounceStadium stadium = free.get(random.nextInt(free.size()));
+            if (matches.stadiums().canCopy(stadium)) { // its own copy of the stadium first; then this runs again on it
+                return matches.stadiums().prepare(stadium, ready, java.util.Map.of(), (copy, stillHere) -> {
+                    String problem = start(stillHere, bypass, copy);
+                    if (problem != null) stillHere.forEach(p -> p.sendMessage(Component.text(problem, NamedTextColor.RED)));
+                }, () -> { });
+            }
             // Players stand on a ring well inside the circle, leaving room for the landing areas around them.
             double ring = Math.max(MIN_RING_RADIUS, Math.min(stadium.radius * 0.6, stadium.radius - ZONE_RADIUS - 1));
             ring = Math.min(ring, stadium.radius - 1);

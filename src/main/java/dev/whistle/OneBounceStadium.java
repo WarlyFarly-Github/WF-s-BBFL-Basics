@@ -61,6 +61,18 @@ final class OneBounceStadium implements WorldStadium {
     }
 
     @Override
+    public OneBounceStadium copy() {
+        OneBounceStadium copy = new OneBounceStadium(name);
+        copy.review.status = review.status;
+        copy.review.owner = review.owner;
+        copy.confirmed = confirmed;
+        copy.bounds.addAll(bounds);
+        copy.ballPos = ballPos;
+        copy.radius = radius;
+        return copy;
+    }
+
+    @Override
     public void relocate(UnaryOperator<Location> mapper) {
         bounds.replaceAll(mapper);
         if (ballPos != null) ballPos = mapper.apply(ballPos);

@@ -284,6 +284,13 @@ final class ColorCoverManager implements Listener {
         if (!anyFinished) return "There is no finished Color Cover arena yet. An operator needs to make one with /ccstadium.";
         if (free.isEmpty()) return "Every Color Cover arena is in use right now, so Color Cover can't start.";
         ColorCoverStadium stadium = free.get(random.nextInt(free.size()));
+        if (matches.stadiums().canCopy(stadium)) { // its own copy of the stadium first; then this runs again on it
+            return matches.stadiums().prepare(stadium, ready, java.util.Map.of(), (copy, stillHere) -> {
+                String problem = start(stillHere, bypass, copy);
+                if (problem != null) stillHere.forEach(p -> p.sendMessage(Component.text(problem, NamedTextColor.RED)));
+            }, () -> { });
+        }
+
         World world = stadium.bounds.get(0).getWorld();
 
         Map<Long, Cell> cells = scan(stadium, world);

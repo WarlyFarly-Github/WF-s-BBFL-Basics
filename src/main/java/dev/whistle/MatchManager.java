@@ -231,6 +231,13 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
         this.minigamesLobby = minigamesLobby;
     }
 
+    private final java.util.Set<Match> generating = new java.util.HashSet<>(); // matches waiting for their stadium copy
+
+    /** Generates stadium copies for games (the football stadiums' StadiumWorld). */
+    StadiumWorld stadiums() {
+        return stadiums.stadiumWorld();
+    }
+
     /** True if the player is in the minigames lobby. */
     boolean inLobby(UUID id) {
         return minigamesLobby != null && minigamesLobby.isInLobby(id);
@@ -769,9 +776,12 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
         }
 
         boolean firstStart = !match.started;
+        if (firstStart && stadiums().canCopy(match.stadium)) return generateThenBegin(host, match);
         match.started = true;
-        match.ballStart = host.getLocation().clone();
-        spawnBall(match, host.getLocation());
+        // On a generated copy the host isn't standing in the stadium yet, so the first ball goes on the centre spot.
+        Location ballSpot = firstStart && match.stadium.region().instance ? match.stadium.center.clone() : host.getLocation();
+        match.ballStart = ballSpot.clone();
+        spawnBall(match, ballSpot);
         match.pausedVelocity = null; // a new ball: nothing to give back when play resumes
         if (isFrozen(match)) freezeBall(match);
 
@@ -791,6 +801,28 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
         } else {
             host.sendMessage(Component.text("The ball was moved to your location.", NamedTextColor.YELLOW));
         }
+        return true;
+    }
+
+    /** /match start on a stadium that gets its own copy: the match starts once the copy is built. */
+    private boolean generateThenBegin(Player host, Match match) {
+        if (generating.contains(match)) {
+            error(host, "The stadium is still being generated.");
+            return false;
+        }
+        Stadium template = match.stadium;
+        String problem = stadiums().prepare(template, match.onlineAudience(), Map.of(), (copy, stillHere) -> {
+            generating.remove(match);
+            Player current = match.host == null ? null : Bukkit.getPlayer(match.host);
+            if (current == null || !isLive(match) || match.started || match.stadium != template) return;
+            match.stadium = copy;
+            if (!beginMatch(current, match)) match.stadium = template;
+        }, () -> generating.remove(match));
+        if (problem != null) {
+            error(host, problem);
+            return false;
+        }
+        generating.add(match);
         return true;
     }
 
@@ -821,7 +853,8 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
                 || (oneBounce != null && oneBounce.isPlaying(id))
                 || (colorCover != null && colorCover.isPlaying(id))
                 || (hotPotato != null && hotPotato.isPlaying(id))
-                || (training != null && training.isTraining(id));
+                || (training != null && training.isTraining(id))
+                || stadiums().isWaiting(id);
     }
 
     /** True if a running match is being played on this stadium. */
@@ -882,6 +915,20 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
         List<Player> ready = new ArrayList<>(players.stream()
                 .filter(p -> p.isOnline() && !matchByPlayer.containsKey(p.getUniqueId())).toList());
         if (ready.size() < 2 || !stadium.isUsable() || stadiumInUse(stadium)) return false;
+
+        if (stadiums().canCopy(stadium)) { // its own copy of the stadium first; then this runs again on it
+            Map<UUID, Location> from = Map.copyOf(origins); // the caller clears its own map straight away
+            Runnable cancelled = () -> from.forEach((id, spot) -> {
+                Player p = Bukkit.getPlayer(id);
+                if (p != null && !isInMatch(id)) p.teleport(spot);
+            });
+            return stadiums().prepare(stadium, ready, from, (copy, stillHere) -> {
+                if (!launchQuickMatch(copy, minutes, stillHere, from, duel, rouletteMode)) {
+                    stillHere.forEach(p -> error(p, "The game was cancelled: not enough players are left."));
+                    cancelled.run();
+                }
+            }, cancelled) == null;
+        }
 
         Match match = new Match();
         match.stadium = stadium;
@@ -1265,6 +1312,10 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
                     : " hasn't been approved yet (" + stadium.approval.label + "), so it can't be used in games."));
             return;
         }
+        if (match.started && match.stadium != null && match.stadium.region().instance) {
+            error(host, "The stadium can't be changed once the match has started.");
+            return;
+        }
         match.stadium = stadium;
         host.sendMessage(Component.text("Stadium set to " + stadium.name + ".", NamedTextColor.GREEN));
     }
@@ -1285,6 +1336,10 @@ final class MatchManager implements CommandExecutor, TabCompleter, Listener {
         if (training != null && training.leave(player)) return; // training
         Match match = matchByPlayer.get(player.getUniqueId());
         if (match == null) {
+            if (stadiums().stopWaiting(player.getUniqueId())) {
+                player.sendMessage(Component.text("You left the game.", NamedTextColor.YELLOW));
+                return;
+            }
             error(player, "You are not in a match.");
             return;
         }

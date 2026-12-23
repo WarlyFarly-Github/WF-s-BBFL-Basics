@@ -233,6 +233,13 @@ final class HotPotatoManager implements Listener {
             redCount = blueCount;
             blueCount = swap;
         }
+        if (matches.stadiums().canCopy(stadium)) { // its own copy of the stadium first; then this runs again on it
+            return matches.stadiums().prepare(stadium, ready, java.util.Map.of(), (copy, stillHere) -> {
+                String problem = start(stillHere, bypass, copy);
+                if (problem != null) stillHere.forEach(p -> p.sendMessage(Component.text(problem, NamedTextColor.RED)));
+            }, () -> { });
+        }
+
         World world = stadium.bounds.get(0).getWorld();
 
         int minSeconds = Math.max(5, Math.min(300, plugin.getConfig().getInt("hot-potato.fuse-min-seconds", DEFAULT_FUSE_MIN_SECONDS)));

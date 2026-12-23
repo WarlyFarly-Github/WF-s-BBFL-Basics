@@ -97,7 +97,7 @@ final class MinigamesLobbyManager implements CommandExecutor, TabCompleter, List
     private static final class Round {
         private final String label;
         private final Set<UUID> players;
-        private final MinigameArena arena;
+        private MinigameArena arena; // null until the game's stadium has been generated
 
         private Round(String label, Set<UUID> players, MinigameArena arena) {
             this.label = label;
@@ -489,6 +489,18 @@ final class MinigamesLobbyManager implements CommandExecutor, TabCompleter, List
 
     /** While a game is on: players who are out of it start spectating, and when nobody is left playing the round ends. */
     private void tickRound() {
+        if (round.arena == null) {
+            for (UUID id : round.players) {
+                round.arena = matches.minigameArena(id);
+                if (round.arena != null) break;
+            }
+            if (round.arena != null) {
+                for (UUID id : new ArrayList<>(members.keySet())) {
+                    Player waiting = Bukkit.getPlayer(id);
+                    if (waiting != null && !round.players.contains(id)) startSpectating(waiting, members.get(id));
+                }
+            }
+        }
         boolean anyonePlaying = false;
         for (UUID id : round.players) {
             if (matches.isInMatch(id)) {

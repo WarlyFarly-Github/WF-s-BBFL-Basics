@@ -61,6 +61,18 @@ final class HotPotatoStadium implements WorldStadium {
     }
 
     @Override
+    public HotPotatoStadium copy() {
+        HotPotatoStadium copy = new HotPotatoStadium(name);
+        copy.review.status = review.status;
+        copy.review.owner = review.owner;
+        copy.confirmed = confirmed;
+        copy.bounds.addAll(bounds);
+        System.arraycopy(redPositions, 0, copy.redPositions, 0, MAX_POSITIONS);
+        System.arraycopy(bluePositions, 0, copy.bluePositions, 0, MAX_POSITIONS);
+        return copy;
+    }
+
+    @Override
     public void relocate(UnaryOperator<Location> mapper) {
         bounds.replaceAll(mapper);
         for (int i = 0; i < redPositions.length; i++) {

@@ -37,33 +37,40 @@ import org.bukkit.event.player.PlayerBucketEmptyEvent;
 import org.bukkit.event.player.PlayerBucketFillEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.generator.ChunkGenerator;
+import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
 import org.bukkit.util.BoundingBox;
 
+import java.io.File;
+import java.io.IOException;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BiConsumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
-import java.util.function.UnaryOperator;
 
 /**
- * The Stadium World: one void world that every stadium of every kind is copied into.
+ * The Stadium World: a void world that stadiums are generated in only while they are being played on.
  *
- * <p>A stadium is built anywhere (its "build world") and marked with /stadium stadiumpos1 and stadiumpos2. When it is
- * accepted (or moved by a reviewer or admin) everything inside that box is copied into this world, in a spot of its
- * own that never overlaps another stadium, and all of its points (goals, centre, spawns, bounds...) are shifted to the
- * copy. The original is left where it was; editing the stadium brings its points back to it.</p>
+ * <p>A stadium is built anywhere (its "build world") and marked with /stadium stadiumpos1 and stadiumpos2. That build
+ * stays where it is, as the template. When a game starts, everything inside the box is copied into a free spot here and
+ * the game is given its own copy of the stadium, with all of its points (goals, centre, spawns, bounds...) shifted to
+ * it. Any number of games can be played on the same stadium at once, each on its own copy. When the game is over the
+ * copy is deleted again.</p>
  *
- * <p>Copying runs a few milliseconds per tick, one stadium at a time, so large stadiums never freeze the server.</p>
+ * <p>Copying and deleting run a few milliseconds per tick, so large stadiums never freeze the server.</p>
  */
 final class StadiumWorld implements Listener {
 
@@ -73,14 +80,22 @@ final class StadiumWorld implements Listener {
     private static final int ROW_LIMIT = 4096;
     /** Stadiums are always placed at least this many chunks apart, whatever the config says. */
     private static final int MIN_GAP_CHUNKS = 33;
-    /** A stadium may be moved only if it is not in use by a game; a waiting move is retried every tick. */
+    /** A copy is deleted once no game has used it for this many seconds (time to see the final result). */
+    private static final int DELETE_AFTER_SECONDS = 10;
     private static final String PERMISSION_ADMIN = "wfsbbfl.stadium.admin";
 
     private final JavaPlugin plugin;
     private final World world;
     private final List<Source> sources = new ArrayList<>();
-    private final ArrayDeque<Job> queue = new ArrayDeque<>();
-    /** Slots of deleted stadiums that are waiting to be wiped: nothing may be placed there yet. */
+    /** Stadiums waiting to be generated; these go before wiping, so players aren't kept waiting. */
+    private final ArrayDeque<Job> copies = new ArrayDeque<>();
+    private final ArrayDeque<Job> wipes = new ArrayDeque<>();
+    /** The copies that exist in the Stadium World for games. */
+    private final List<Instance> instances = new ArrayList<>();
+    /** Players waiting for their stadium to be generated. */
+    private final Map<UUID, Job> waiting = new HashMap<>();
+    private final File instanceFile;
+    /** Slots that are waiting to be wiped: nothing may be placed there yet. */
     private final List<Region.Slot> clearing = new ArrayList<>();
     private final Map<Material, Boolean> tileCache = new EnumMap<>(Material.class);
     private Job current;
@@ -89,18 +104,47 @@ final class StadiumWorld implements Listener {
     private static final class Source {
         final String kind;
         final Supplier<? extends Collection<? extends WorldStadium>> stadiums;
+        final Runnable save;
         Predicate<WorldStadium> inUse = s -> false;
 
-        Source(String kind, Supplier<? extends Collection<? extends WorldStadium>> stadiums) {
+        Source(String kind, Supplier<? extends Collection<? extends WorldStadium>> stadiums, Runnable save) {
             this.kind = kind;
             this.stadiums = stadiums;
+            this.save = save;
+        }
+    }
+
+    /** One generated copy of a stadium. */
+    private static final class Instance {
+        final WorldStadium stadium;
+        final Region.Slot slot;
+        /** Where each player was before the game, in case they are still in the copy when it is deleted. */
+        final Map<UUID, Location> origins = new HashMap<>();
+        final List<int[]> tickets = new ArrayList<>();
+        int idleSeconds;
+        boolean deleting;
+
+        Instance(WorldStadium stadium, Region.Slot slot) {
+            this.stadium = stadium;
+            this.slot = slot;
         }
     }
 
     StadiumWorld(JavaPlugin plugin) {
         this.plugin = plugin;
         this.world = createWorld();
+        this.instanceFile = new File(plugin.getDataFolder(), "stadium-instances.yml");
         if (world != null) {
+            // Copies left behind by a restart or a crash: nothing may be placed there until they are wiped.
+            List<Region.Slot> leftovers = readInstanceFile();
+            clearing.addAll(leftovers);
+            // Runs once every kind of stadium has registered and been loaded.
+            Bukkit.getScheduler().runTaskLater(plugin, () -> {
+                for (Region.Slot slot : leftovers) wipes.add(new Job(slot));
+                removePermanentCopies();
+                if (!wipes.isEmpty()) startWorker();
+            }, 2L);
+            Bukkit.getScheduler().runTaskTimer(plugin, this::deleteFinished, 20L, 20L);
             // NOT peaceful: the football is a mob, and peaceful difficulty removes it a moment after it spawns.
             // (Set every start, in case an earlier version left the world on peaceful.) Natural mob spawns are
             // cancelled in onNaturalSpawn instead.
@@ -201,12 +245,12 @@ final class StadiumWorld implements Listener {
         return new Location(world, 0.5, 65, 0.5);
     }
 
-    /** Lets /stadium pending-style code know which kinds exist and how to list them. */
-    void register(String kind, Supplier<? extends Collection<? extends WorldStadium>> stadiums) {
-        sources.add(new Source(kind, stadiums));
+    /** Each kind of stadium registers its stadiums, and how to save them. */
+    void register(String kind, Supplier<? extends Collection<? extends WorldStadium>> stadiums, Runnable save) {
+        sources.add(new Source(kind, stadiums, save));
     }
 
-    /** The stadium world waits to switch a stadium over while this says a game is being played on it. */
+    /** A copy is kept for as long as this says a game is being played on it. */
     void setInUse(String kind, Predicate<WorldStadium> inUse) {
         for (Source source : sources) {
             if (source.kind.equals(kind)) source.inUse = inUse;
@@ -223,10 +267,11 @@ final class StadiumWorld implements Listener {
     void shutdown() {
         if (worker != null) worker.cancel();
         worker = null;
-        if (current != null) releaseTickets(current);
-        for (Job job : queue) job.region.busy = false;
-        if (current != null) current.region.busy = false;
-        queue.clear();
+        // Nobody may be left standing in a copy that is wiped at the next start.
+        for (Instance instance : instances) evacuate(instance.slot, instance.origins);
+        copies.clear();
+        wipes.clear();
+        waiting.clear();
         current = null;
     }
 
@@ -273,7 +318,7 @@ final class StadiumWorld implements Listener {
             list.add("stadium area corner (" + cmd + " " + missing + ")");
             return list;
         }
-        if (r.active) return list; // already copied: its points are in the Stadium World now
+        if (r.active) return list; // its points are in the Stadium World (only if its build world is gone)
 
         World build = r.buildWorld();
         if (build == null) {
@@ -387,10 +432,13 @@ final class StadiumWorld implements Listener {
         lines.add(statusLine("Stadium area", r.hasPositions() ? r.describeBox()
                 : r.has1 || r.has2 ? "only one corner set" : null));
         String where;
-        if (r.busy) where = "being copied right now";
-        else if (r.active) where = "yes, in " + worldName() + " at " + (r.slot.destX()) + ", " + (r.slot.destZ()) + " (x, z)";
-        else if (r.slot != null) where = "no (brought back to the build world for editing)";
-        else where = "no (not moved yet)";
+        if (r.active) {
+            where = "kept in " + worldName() + " (its build world couldn't be loaded)";
+        } else {
+            long copiesNow = instances.stream().filter(i -> i.stadium.kind().equals(stadium.kind())
+                    && i.stadium.stadiumName().equalsIgnoreCase(stadium.stadiumName())).count();
+            where = "generated for each game (" + copiesNow + " right now)";
+        }
         lines.add(statusLine("In the Stadium World", where));
         return lines;
     }
@@ -399,101 +447,119 @@ final class StadiumWorld implements Listener {
         return world == null ? configuredName() : world.getName();
     }
 
-    // ------------------------------------------------------------------ moving stadiums
+    // ------------------------------------------------------------------ generating stadiums for games
+
+    /** Whether games on this stadium get their own copy. Without a usable stadium area they are played where it is. */
+    boolean canCopy(WorldStadium stadium) {
+        Region r = stadium.region();
+        return world != null && !r.instance && !r.active && r.hasPositions() && r.buildWorld() != null
+                && problems(stadium).isEmpty();
+    }
 
     /**
-     * Queues a copy of the stadium into the Stadium World. Returns why it can't be queued, or null once it is queued.
-     * The stadium's points are switched to the copy when it is finished (and not in use by a game).
+     * Generates a copy of the stadium for these players, then calls {@code ready} with it and with the players who are
+     * still waiting. Returns why it can't, or null once it is queued.
+     *
+     * @param origins where players go back to, if not where they are standing now
+     * @param failed  called instead of {@code ready} if the copy can't be made
      */
-    String queueMove(WorldStadium stadium, UUID requester, Runnable save) {
-        Region r = stadium.region();
-        String name = stadium.stadiumName();
-        if (world == null) return "The Stadium World doesn't exist (it could not be created, see the server log).";
-        if (r.busy) return name + " is already being copied.";
-        if (r.active) return name + " is already in the Stadium World.";
-        if (!stadium.isConfirmed()) return name + " is still being edited. It has to be confirmed first.";
-        List<String> missing = new ArrayList<>(stadium.missingParts());
-        missing.addAll(problems(stadium));
-        if (!missing.isEmpty()) return name + " isn't ready to move. Still missing: " + String.join(", ", missing) + ".";
-
-        r.busy = true;
-        queue.add(new Job(stadium, requester, save));
+    <T extends WorldStadium> String prepare(T template, Collection<? extends Player> players, Map<UUID, Location> origins,
+                                            BiConsumer<T, List<Player>> ready, Runnable failed) {
+        for (Player player : players) {
+            if (waiting.containsKey(player.getUniqueId())) return player.getName() + " is already waiting for a game to start.";
+        }
+        Job job = new Job(template, (copy, list) -> {
+            @SuppressWarnings("unchecked")
+            T typed = (T) copy;
+            ready.accept(typed, list);
+        }, failed);
+        for (Player player : players) {
+            UUID id = player.getUniqueId();
+            waiting.put(id, job);
+            job.players.add(id);
+            job.origins.put(id, origins.getOrDefault(id, player.getLocation()).clone());
+            if (origins.containsKey(id)) job.sendBack = true;
+            player.sendMessage(Component.text("Generating " + template.stadiumName() + "...", NamedTextColor.GRAY));
+        }
+        copies.add(job);
         startWorker();
         return null;
     }
 
-    /** /xxx move <name>: reviewers and admins copy an (approved) stadium into the Stadium World. */
-    void handleMove(Player player, WorldStadium stadium, Runnable save) {
-        if (!ArenaReview.isReviewer(player)) {
-            error(player, "Only reviewers and admins can move stadiums to the Stadium World.");
-            return;
-        }
-        if (!stadium.isApproved()) {
-            error(player, stadium.stadiumName() + " isn't approved yet. Accepting it (/" + stadium.command()
-                    + " accept) moves it automatically.");
-            return;
-        }
-        String error = queueMove(stadium, player.getUniqueId(), save);
-        if (error != null) {
-            error(player, error);
-            return;
-        }
-        player.sendMessage(Component.text("Moving " + stadium.stadiumName() + " to the Stadium World ("
-                + stadium.region().volume() + " blocks). You'll be told when it is done.", NamedTextColor.GREEN));
+    boolean isWaiting(UUID id) {
+        return waiting.containsKey(id);
     }
 
-    /** /xxx move all: queues every approved stadium of this kind that is ready and not there yet. */
-    void handleMoveAll(Player player, Collection<? extends WorldStadium> all, Runnable save) {
-        if (!ArenaReview.isReviewer(player)) {
-            error(player, "Only reviewers and admins can move stadiums to the Stadium World.");
-            return;
-        }
-        int queued = 0;
-        List<String> noArea = new ArrayList<>();
-        List<String> other = new ArrayList<>();
-        for (WorldStadium stadium : new ArrayList<>(all)) {
-            Region r = stadium.region();
-            if (!stadium.isApproved() || r.active || r.busy) continue;
-            if (!r.hasPositions()) {
-                noArea.add(stadium.stadiumName());
-                continue;
+    /** The player gives up their place in a game that is still being generated. False if they weren't waiting. */
+    boolean stopWaiting(UUID id) {
+        Job job = waiting.remove(id);
+        if (job == null) return false;
+        Player player = Bukkit.getPlayer(id);
+        Location back = job.origins.get(id);
+        if (job.sendBack && player != null && back != null) player.teleport(back); // out of the quickmatch lobby
+        return true;
+    }
+
+    /** Deletes every copy that no game has used for a little while. */
+    private void deleteFinished() {
+        for (Instance instance : instances) {
+            if (instance.deleting) continue;
+            instance.idleSeconds = inUse(instance.stadium) ? 0 : instance.idleSeconds + 1;
+            if (instance.idleSeconds >= DELETE_AFTER_SECONDS) {
+                instance.deleting = true;
+                wipes.add(new Job(instance));
+                startWorker();
             }
-            String error = queueMove(stadium, player.getUniqueId(), save);
-            if (error == null) queued++;
-            else other.add(stadium.stadiumName());
-        }
-        player.sendMessage(Component.text("Queued " + queued + " stadium" + (queued == 1 ? "" : "s")
-                + " to move to the Stadium World, one after the other.", queued > 0 ? NamedTextColor.GREEN : NamedTextColor.YELLOW));
-        if (!noArea.isEmpty()) {
-            player.sendMessage(Component.text("No stadium area set (use stadiumpos1 and stadiumpos2 on each): "
-                    + String.join(", ", noArea), NamedTextColor.YELLOW));
-        }
-        if (!other.isEmpty()) {
-            player.sendMessage(Component.text("Not ready (see /<command> info <name>): " + String.join(", ", other), NamedTextColor.YELLOW));
         }
     }
 
-    /** Called right after a reviewer accepted a stadium: it is moved to the Stadium World straight away. */
+    // ------------------------------------------------------------------ old commands and permanent copies
+
+    /** /xxx move <name>: stadiums are no longer moved by hand. */
+    void handleMove(Player player, WorldStadium stadium, Runnable save) {
+        player.sendMessage(Component.text("Stadiums don't need moving any more: a copy of " + stadium.stadiumName()
+                + " is generated whenever a game is played on it, and deleted afterwards.", NamedTextColor.YELLOW));
+    }
+
+    void handleMoveAll(Player player, Collection<? extends WorldStadium> all, Runnable save) {
+        player.sendMessage(Component.text("Stadiums don't need moving any more: copies are generated when games are played.",
+                NamedTextColor.YELLOW));
+    }
+
+    /** Called right after a reviewer accepted a stadium. */
     void afterApproval(Player reviewer, WorldStadium stadium, Runnable save) {
-        Region r = stadium.region();
-        if (r.active || r.busy) return;
-        String error = queueMove(stadium, reviewer.getUniqueId(), save);
-        if (error != null) {
-            reviewer.sendMessage(Component.text("It is approved, but it could not be moved to the Stadium World: " + error
-                    + " Fix that, then use /" + stadium.command() + " move " + stadium.stadiumName() + ".", NamedTextColor.RED));
-            return;
+        List<String> missing = problems(stadium);
+        if (!missing.isEmpty()) {
+            reviewer.sendMessage(Component.text("It is approved, but games can't get their own copy of it. Still missing: "
+                    + String.join(", ", missing) + ".", NamedTextColor.RED));
         }
-        reviewer.sendMessage(Component.text("Moving " + stadium.stadiumName() + " to the Stadium World ("
-                + r.volume() + " blocks). It stays playable where it is until the copy is finished.", NamedTextColor.GREEN));
+    }
+
+    /** Earlier versions kept every stadium in the Stadium World: point them back at their builds and wipe the copies. */
+    private void removePermanentCopies() {
+        for (Source source : sources) {
+            boolean changed = false;
+            for (WorldStadium stadium : source.stadiums.get()) {
+                Region r = stadium.region();
+                if (r.slot == null) continue;
+                String problem = unmove(stadium, source.save);
+                if (problem != null) {
+                    plugin.getLogger().warning(stadium.stadiumName() + " stays in the Stadium World: " + problem);
+                    continue;
+                }
+                release(stadium);
+                changed = true;
+            }
+            if (changed) source.save.run();
+        }
     }
 
     /**
-     * Brings a moved stadium's points back to its build world so it can be edited there. The copy stays in the Stadium
-     * World until the stadium is moved again. Returns why that isn't possible, or null (also when there is nothing to do).
+     * Points a stadium that is kept in the Stadium World back at its build world. Returns why that isn't possible, or
+     * null (also when there is nothing to do).
      */
     String unmove(WorldStadium stadium, Runnable save) {
         Region r = stadium.region();
-        if (r.busy) return stadium.stadiumName() + " is being copied to the Stadium World right now. Try again in a moment.";
         if (!r.active || r.slot == null) return null;
         World back = BuildWorldSupport.ensureLoaded(r.slot.world());
         if (back == null) {
@@ -507,7 +573,7 @@ final class StadiumWorld implements Listener {
         return null;
     }
 
-    /** A deleted stadium gives its place back; what was copied there is wiped. */
+    /** A deleted stadium gives up any place it still has in the Stadium World. Copies being played on stay. */
     void release(WorldStadium stadium) {
         Region r = stadium.region();
         Region.Slot slot = r.slot;
@@ -515,12 +581,57 @@ final class StadiumWorld implements Listener {
         r.active = false;
         if (slot == null || world == null) return;
         clearing.add(slot);
-        queue.add(new Job(slot));
+        writeInstanceFile();
+        wipes.add(new Job(slot));
         startWorker();
     }
 
     private static Location shift(Location l, World to, int dx, int dy, int dz) {
         return new Location(to, l.getX() + dx, l.getY() + dy, l.getZ() + dz, l.getYaw(), l.getPitch());
+    }
+
+    // ------------------------------------------------------------------ remembering the copies
+
+    private void writeInstanceFile() {
+        YamlConfiguration yaml = new YamlConfiguration();
+        List<String> slots = new ArrayList<>();
+        for (Region.Slot s : usedSlots()) {
+            slots.add(s.world() + ";" + s.minX() + ";" + s.minY() + ";" + s.minZ() + ";" + s.sizeX() + ";" + s.sizeY()
+                    + ";" + s.sizeZ() + ";" + s.destX() + ";" + s.destZ());
+        }
+        yaml.set("slots", slots);
+        try {
+            yaml.save(instanceFile);
+        } catch (IOException e) {
+            plugin.getLogger().warning("Could not save " + instanceFile.getName() + ": " + e.getMessage());
+        }
+    }
+
+    private List<Region.Slot> readInstanceFile() {
+        List<Region.Slot> slots = new ArrayList<>();
+        if (!instanceFile.isFile()) return slots;
+        for (String line : YamlConfiguration.loadConfiguration(instanceFile).getStringList("slots")) {
+            String[] p = line.split(";");
+            if (p.length != 9) continue;
+            int[] n = new int[8];
+            try {
+                for (int i = 0; i < 8; i++) n[i] = Integer.parseInt(p[i + 1]);
+            } catch (NumberFormatException e) {
+                continue;
+            }
+            slots.add(new Region.Slot(p[0], n[0], n[1], n[2], n[3], n[4], n[5], n[6], n[7]));
+        }
+        return slots;
+    }
+
+    /** Every place taken by a copy: being generated, played on or waiting to be wiped. */
+    private List<Region.Slot> usedSlots() {
+        List<Region.Slot> slots = new ArrayList<>(clearing);
+        for (Instance instance : instances) slots.add(instance.slot);
+        if (current != null && current.template != null && current.slot != null && current.phase != Phase.DONE) {
+            slots.add(current.slot);
+        }
+        return slots;
     }
 
     // ------------------------------------------------------------------ finding a place
@@ -529,14 +640,13 @@ final class StadiumWorld implements Listener {
         return (value + 15) / 16 * 16;
     }
 
-    private List<Region.Slot> occupied(WorldStadium exclude) {
-        List<Region.Slot> slots = new ArrayList<>();
+    private List<Region.Slot> occupied() {
+        List<Region.Slot> slots = usedSlots();
         for (Source source : sources) {
             for (WorldStadium other : source.stadiums.get()) {
-                if (other != exclude && other.region().slot != null) slots.add(other.region().slot);
+                if (other.region().slot != null) slots.add(other.region().slot);
             }
         }
-        slots.addAll(clearing);
         return slots;
     }
 
@@ -544,11 +654,11 @@ final class StadiumWorld implements Listener {
      * The first free spot (lowest z, then lowest x, on a 16 block grid) where a box of this size fits with a gap
      * around it to every other stadium, so stadiums can never overlap or touch. Returns {x, z}, or null if there is none.
      */
-    private int[] allocate(int sizeX, int sizeZ, WorldStadium exclude) {
+    private int[] allocate(int sizeX, int sizeZ) {
         int gap = gap();
         int w = roundUp16(sizeX);
         int d = roundUp16(sizeZ);
-        List<Region.Slot> taken = occupied(exclude);
+        List<Region.Slot> taken = occupied();
 
         List<int[]> candidates = new ArrayList<>();
         candidates.add(new int[] {HUB_CLEARANCE, HUB_CLEARANCE});
@@ -583,39 +693,50 @@ final class StadiumWorld implements Listener {
 
     // ------------------------------------------------------------------ the copy jobs
 
-    private enum Phase { START, CLEAR, ALLOCATE, LOAD, COPY, ENTITIES, WAIT, DONE }
+    private enum Phase { START, CLEAR, LOAD, COPY, ENTITIES, DONE }
 
     private final class Job {
-        final WorldStadium stadium; // null for a job that only wipes a slot
-        final Region region;
-        final UUID requester;
-        final Runnable save;
+        final WorldStadium template; // null for a job that only wipes a slot
+        final Instance instance;     // the copy being deleted, if the wipe is one
+        final BiConsumer<WorldStadium, List<Player>> ready;
+        final Runnable failed;
+        final List<UUID> players = new ArrayList<>();
+        boolean sendBack; // players are waiting somewhere other than where they came from
+        final Map<UUID, Location> origins = new HashMap<>();
         Region.Slot clearSlot;
         Region.Slot slot;
         World srcWorld;
         Phase phase = Phase.START;
         Columns columns;
         ChunkSnapshot snapshot;
-        final List<int[]> tickets = new ArrayList<>();
+        final List<int[]> tickets = new ArrayList<>();     // build world chunks, while copying
+        final List<int[]> destTickets = new ArrayList<>(); // Stadium World chunks, while the copy exists
         boolean loadStarted;
         boolean loadDone;
         Throwable loadError;
-        boolean announcedWait;
         long blocks;
 
-        Job(WorldStadium stadium, UUID requester, Runnable save) {
-            this.stadium = stadium;
-            this.region = stadium.region();
-            this.requester = requester;
-            this.save = save;
+        Job(WorldStadium template, BiConsumer<WorldStadium, List<Player>> ready, Runnable failed) {
+            this.template = template;
+            this.instance = null;
+            this.ready = ready;
+            this.failed = failed;
         }
 
         Job(Region.Slot clearOnly) {
-            this.stadium = null;
-            this.region = new Region(); // never used, keeps the field non-null
-            this.requester = null;
-            this.save = () -> { };
+            this.template = null;
+            this.instance = null;
+            this.ready = null;
+            this.failed = null;
             this.clearSlot = clearOnly;
+        }
+
+        Job(Instance instance) {
+            this.template = null;
+            this.instance = instance;
+            this.ready = null;
+            this.failed = null;
+            this.clearSlot = instance.slot;
         }
     }
 
@@ -687,7 +808,7 @@ final class StadiumWorld implements Listener {
 
     private void run() {
         if (current == null) {
-            current = queue.poll();
+            current = copies.isEmpty() ? wipes.poll() : copies.poll();
             if (current == null) {
                 worker.cancel();
                 worker = null;
@@ -698,7 +819,7 @@ final class StadiumWorld implements Listener {
         try {
             finished = step(current);
         } catch (Throwable t) {
-            plugin.getLogger().log(java.util.logging.Level.SEVERE, "Copying a stadium into the Stadium World failed", t);
+            plugin.getLogger().log(java.util.logging.Level.SEVERE, "Generating or deleting a stadium failed", t);
             fail(current, "an unexpected error happened (see the server log)");
             finished = true;
         }
@@ -714,17 +835,29 @@ final class StadiumWorld implements Listener {
                     fail(job, "the Stadium World isn't available");
                     return true;
                 }
-                if (job.stadium == null) {
+                if (job.template == null) {
+                    if (job.instance != null) evacuate(job.instance.slot, job.instance.origins);
                     startClear(job, job.clearSlot);
                     return false;
                 }
-                job.srcWorld = BuildWorldSupport.ensureLoaded(job.region.posWorld);
-                if (job.srcWorld == null) {
-                    fail(job, "the world " + job.region.posWorld + " isn't loaded");
+                if (job.players.stream().noneMatch(id -> waiting.get(id) == job)) { // everyone left
+                    job.failed.run();
                     return true;
                 }
-                if (job.region.slot != null) startClear(job, job.region.slot);
-                else job.phase = Phase.ALLOCATE;
+                Region r = job.template.region();
+                job.srcWorld = BuildWorldSupport.ensureLoaded(r.posWorld);
+                if (job.srcWorld == null) {
+                    fail(job, "the world " + r.posWorld + " isn't loaded");
+                    return true;
+                }
+                int[] at = allocate(r.sizeX(), r.sizeZ());
+                if (at == null) {
+                    fail(job, "there is no room left in the Stadium World");
+                    return true;
+                }
+                job.slot = new Region.Slot(r.posWorld, r.minX(), r.minY(), r.minZ(), r.sizeX(), r.sizeY(), r.sizeZ(), at[0], at[1]);
+                writeInstanceFile(); // so it gets wiped even if the server stops halfway
+                job.phase = Phase.LOAD;
             }
             case CLEAR -> {
                 Region.Slot slot = job.clearSlot;
@@ -732,26 +865,16 @@ final class StadiumWorld implements Listener {
                     clearColumn(job.columns.x, job.columns.z, slot.minY(), slot.maxY());
                     if (System.nanoTime() >= deadline) return false;
                 }
-                removeCopiedEntities(slot);
-                if (job.stadium == null) {
+                removeEntities(slot);
+                if (job.instance != null) {
+                    releaseTickets(world, job.instance.tickets);
+                    instances.remove(job.instance);
+                } else {
                     clearing.remove(slot);
-                    job.phase = Phase.DONE;
-                    return true;
                 }
-                job.region.slot = null;
-                job.phase = Phase.ALLOCATE;
-            }
-            case ALLOCATE -> {
-                Region r = job.region;
-                int[] at = allocate(r.sizeX(), r.sizeZ(), job.stadium);
-                if (at == null) {
-                    fail(job, "there is no room left in the Stadium World");
-                    return true;
-                }
-                job.slot = new Region.Slot(r.posWorld, r.minX(), r.minY(), r.minZ(), r.sizeX(), r.sizeY(), r.sizeZ(), at[0], at[1]);
-                r.slot = job.slot; // reserved from now on, and saved in case the server stops halfway
-                job.save.run();
-                job.phase = Phase.LOAD;
+                job.phase = Phase.DONE;
+                writeInstanceFile();
+                return true;
             }
             case LOAD -> {
                 if (!job.loadStarted) {
@@ -773,20 +896,8 @@ final class StadiumWorld implements Listener {
             }
             case ENTITIES -> {
                 if (copyEntities()) copyEntitiesOf(job);
-                releaseTickets(job);
-                job.phase = Phase.WAIT;
-            }
-            case WAIT -> {
-                if (inUse(job.stadium)) {
-                    if (!job.announcedWait) {
-                        job.announcedWait = true;
-                        tell(job.requester, Component.text(job.stadium.stadiumName() + " is copied. It will switch over as soon as "
-                                + "the game being played on it is over.", NamedTextColor.YELLOW));
-                    }
-                    return false;
-                }
-                flip(job);
-                job.phase = Phase.DONE;
+                releaseTickets(job.srcWorld, job.tickets);
+                handOver(job);
                 return true;
             }
             default -> {
@@ -796,10 +907,77 @@ final class StadiumWorld implements Listener {
         return false;
     }
 
+    /** The copy is built: makes a stadium whose points are in it, and starts the game. */
+    private void handOver(Job job) {
+        Region.Slot slot = job.slot;
+        int dx = slot.offsetX();
+        int dz = slot.offsetZ();
+        WorldStadium copy = job.template.copy();
+        copy.relocate(l -> l.getWorld() != null && l.getWorld().getName().equals(slot.world())
+                ? shift(l, world, dx, 0, dz) : l.clone());
+        copy.region().copyAreaFrom(job.template.region());
+
+        Instance instance = new Instance(copy, slot);
+        instance.origins.putAll(job.origins);
+        instance.tickets.addAll(job.destTickets);
+        instances.add(instance);
+        job.phase = Phase.DONE;
+
+        List<Player> players = new ArrayList<>();
+        for (UUID id : job.players) {
+            if (!waiting.remove(id, job)) continue;
+            Player player = Bukkit.getPlayer(id);
+            if (player != null) players.add(player);
+        }
+        if (players.isEmpty()) { // nobody is left: the copy is deleted again shortly
+            job.failed.run();
+            return;
+        }
+        try {
+            job.ready.accept(copy, players);
+        } catch (Throwable t) {
+            plugin.getLogger().log(java.util.logging.Level.SEVERE, "Starting a game on " + copy.stadiumName() + " failed", t);
+        }
+    }
+
     private void startClear(Job job, Region.Slot slot) {
-        job.clearSlot = slot;
         job.columns = new Columns(slot.destX(), slot.destZ(), slot.destX() + slot.sizeX() - 1, slot.destZ() + slot.sizeZ() - 1);
         job.phase = Phase.CLEAR;
+    }
+
+    /** Sends anyone still in a copy back to where they came from (or the main world's spawn). */
+    private void evacuate(Region.Slot slot, Map<UUID, Location> origins) {
+        if (world == null) return;
+        for (Player player : world.getPlayers()) {
+            Location at = player.getLocation();
+            if (!nearSlot(slot, at)) continue;
+            Location back = origins.get(player.getUniqueId());
+            if (back == null || back.getWorld() == null || isStadiumWorld(back.getWorld())) {
+                back = Bukkit.getWorlds().get(0).getSpawnLocation();
+            }
+            player.teleport(back);
+        }
+    }
+
+    private static boolean nearSlot(Region.Slot slot, Location at) {
+        int margin = 64;
+        return at.getX() >= slot.destX() - margin && at.getX() < slot.destX() + slot.sizeX() + margin
+                && at.getZ() >= slot.destZ() - margin && at.getZ() < slot.destZ() + slot.sizeZ() + margin;
+    }
+
+    /** Someone who logged out in a copy that has been deleted since would fall into the void. */
+    @EventHandler
+    public void onJoin(PlayerJoinEvent event) {
+        Player player = event.getPlayer();
+        Location at = player.getLocation();
+        if (!isStadiumWorld(at.getWorld()) || (Math.abs(at.getX()) < 16 && Math.abs(at.getZ()) < 16)) return;
+        if (instances.stream().anyMatch(i -> !i.deleting && nearSlot(i.slot, at))) return;
+        player.teleport(Bukkit.getWorlds().get(0).getSpawnLocation());
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        stopWaiting(event.getPlayer().getUniqueId());
     }
 
     private void clearColumn(int x, int z, int minY, int maxY) {
@@ -814,22 +992,19 @@ final class StadiumWorld implements Listener {
                 || entity instanceof Interaction;
     }
 
-    private void removeCopiedEntities(Region.Slot slot) {
+    private void removeEntities(Region.Slot slot) {
         BoundingBox box = new BoundingBox(slot.destX(), slot.minY(), slot.destZ(),
                 slot.destX() + slot.sizeX(), slot.maxY() + 1, slot.destZ() + slot.sizeZ());
-        for (Entity entity : world.getNearbyEntities(box, StadiumWorld::copyable)) entity.remove();
+        for (Entity entity : world.getNearbyEntities(box, e -> !(e instanceof Player))) entity.remove();
     }
 
+    /** Loads the chunks of the build and of the spot it is copied to. */
     private void startLoading(Job job) {
         Region.Slot slot = job.slot;
         List<CompletableFuture<?>> futures = new ArrayList<>();
-        for (int cx = slot.minX() >> 4; cx <= slot.maxX() >> 4; cx++) {
-            for (int cz = slot.minZ() >> 4; cz <= slot.maxZ() >> 4; cz++) {
-                job.srcWorld.addPluginChunkTicket(cx, cz, plugin);
-                job.tickets.add(new int[] {cx, cz});
-                futures.add(job.srcWorld.getChunkAtAsync(cx, cz));
-            }
-        }
+        load(job.srcWorld, slot.minX(), slot.minZ(), slot.maxX(), slot.maxZ(), job.tickets, futures);
+        load(world, slot.destX(), slot.destZ(), slot.destX() + slot.sizeX() - 1, slot.destZ() + slot.sizeZ() - 1,
+                job.destTickets, futures);
         CompletableFuture.allOf(futures.toArray(new CompletableFuture[0])).whenComplete((ignored, error) ->
                 Bukkit.getScheduler().runTask(plugin, () -> {
                     job.loadError = error;
@@ -837,10 +1012,21 @@ final class StadiumWorld implements Listener {
                 }));
     }
 
-    private void releaseTickets(Job job) {
-        if (job.srcWorld == null) return;
-        for (int[] chunk : job.tickets) job.srcWorld.removePluginChunkTicket(chunk[0], chunk[1], plugin);
-        job.tickets.clear();
+    private void load(World in, int minX, int minZ, int maxX, int maxZ, List<int[]> tickets,
+                      List<CompletableFuture<?>> futures) {
+        for (int cx = minX >> 4; cx <= maxX >> 4; cx++) {
+            for (int cz = minZ >> 4; cz <= maxZ >> 4; cz++) {
+                in.addPluginChunkTicket(cx, cz, plugin);
+                tickets.add(new int[] {cx, cz});
+                futures.add(in.getChunkAtAsync(cx, cz));
+            }
+        }
+    }
+
+    private void releaseTickets(World in, List<int[]> tickets) {
+        if (in == null) return;
+        for (int[] chunk : tickets) in.removePluginChunkTicket(chunk[0], chunk[1], plugin);
+        tickets.clear();
     }
 
     /** Copies blocks until the deadline. Returns true once the whole box has been copied. */
@@ -900,59 +1086,32 @@ final class StadiumWorld implements Listener {
                 snapshot.createEntity(shift(at, world, dx, 0, dz));
                 copied++;
             } catch (Throwable t) {
-                plugin.getLogger().warning("Could not copy a " + entity.getType() + " of " + job.stadium.stadiumName()
+                plugin.getLogger().warning("Could not copy a " + entity.getType() + " of " + job.template.stadiumName()
                         + " to the Stadium World: " + t.getMessage());
             }
         }
-        if (copied > 0) plugin.getLogger().info("Copied " + copied + " decoration(s) of " + job.stadium.stadiumName() + ".");
-    }
-
-    /** Switches every point of the stadium over to the copy, and tells everyone concerned. */
-    private void flip(Job job) {
-        Region.Slot slot = job.slot;
-        int dx = slot.offsetX();
-        int dz = slot.offsetZ();
-        String from = slot.world();
-        job.stadium.relocate(l -> l.getWorld() != null && l.getWorld().getName().equals(from) ? shift(l, world, dx, 0, dz) : l);
-        job.region.active = true;
-        job.region.busy = false;
-        job.save.run();
-
-        Component done = Component.text(job.stadium.stadiumName() + " is now in the Stadium World (" + job.blocks + " blocks copied).",
-                NamedTextColor.GREEN);
-        tell(job.requester, done);
-        UUID owner = job.stadium.ownerId();
-        if (owner != null && !owner.equals(job.requester)) {
-            tell(owner, Component.text("Your " + job.stadium.kind() + " stadium " + job.stadium.stadiumName()
-                    + " now lives in the Stadium World. Your original build is untouched; use /" + job.stadium.command()
-                    + " edit " + job.stadium.stadiumName() + " to change it.", NamedTextColor.GREEN));
-        }
-        plugin.getLogger().info(job.stadium.kind() + " stadium " + job.stadium.stadiumName() + " moved to the Stadium World ("
-                + job.blocks + " blocks).");
     }
 
     private void fail(Job job, String reason) {
-        releaseTickets(job);
+        releaseTickets(job.srcWorld, job.tickets);
         job.phase = Phase.DONE;
-        if (job.stadium == null) {
-            clearing.remove(job.clearSlot);
+        if (job.template == null) {
             plugin.getLogger().warning("Wiping a stadium's place in the Stadium World failed: " + reason + ".");
+            if (job.instance != null) job.instance.deleting = false; // tried again later
             return;
         }
-        job.region.busy = false;
-        plugin.getLogger().warning("Moving " + job.stadium.stadiumName() + " to the Stadium World failed: " + reason + ".");
-        tell(job.requester, Component.text("Moving " + job.stadium.stadiumName() + " to the Stadium World failed: " + reason
-                + ". It stays where it was; try /" + job.stadium.command() + " move " + job.stadium.stadiumName() + " again.",
-                NamedTextColor.RED));
-    }
-
-    private void tell(UUID who, Component message) {
-        if (who == null) {
-            Bukkit.getConsoleSender().sendMessage(message);
-            return;
+        if (job.slot != null && world != null) { // wipe whatever was built
+            releaseTickets(world, job.destTickets);
+            clearing.add(job.slot);
+            wipes.add(new Job(job.slot));
         }
-        Player player = Bukkit.getPlayer(who);
-        if (player != null) player.sendMessage(message);
+        plugin.getLogger().warning("Generating " + job.template.stadiumName() + " failed: " + reason + ".");
+        for (UUID id : job.players) {
+            if (!waiting.remove(id, job)) continue;
+            Player player = Bukkit.getPlayer(id);
+            if (player != null) error(player, "Couldn't generate " + job.template.stadiumName() + ": " + reason + ".");
+        }
+        job.failed.run();
     }
 
     // ------------------------------------------------------------------ small helpers

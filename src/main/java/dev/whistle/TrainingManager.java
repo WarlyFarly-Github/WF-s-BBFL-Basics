@@ -540,6 +540,13 @@ final class TrainingManager implements CommandExecutor, TabCompleter, Listener {
             return;
         }
 
+        if (matches.stadiums().canCopy(stadium)) { // its own copy of the stadium first; then this runs again on it
+            String problem = matches.stadiums().prepare(stadium, List.of(player), Map.of(),
+                    (copy, stillHere) -> begin(stillHere.get(0), mode, copy), () -> { });
+            if (problem != null) error(player, problem);
+            return;
+        }
+
         Session session = new Session(id, mode, stadium);
         session.bedrock = mode == Mode.DODGE && BedrockSupport.isBedrock(player);
         all.add(session);

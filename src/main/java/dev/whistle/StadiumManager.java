@@ -75,13 +75,17 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
         this.discord = new DiscordAnnouncer(plugin);
         this.file = new File(plugin.getDataFolder(), "stadiums.yml");
         load();
-        stadiumWorld.register("Football", stadiums::values);
+        stadiumWorld.register("Football", stadiums::values, this::save);
         // Outline the goals of unconfirmed stadiums for builders; confirmed stadiums show nothing.
         plugin.getServer().getScheduler().runTaskTimer(plugin, this::showGoalParticles, 20L, 10L);
     }
 
     void setGuide(BuildersGuide guide) {
         this.guide = guide;
+    }
+
+    StadiumWorld stadiumWorld() {
+        return stadiumWorld;
     }
 
     Stadium get(String name) {
@@ -885,7 +889,7 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
         stadiumWorld.setPosFromSelection(player, stadium, this::save);
     }
 
-    /** /stadium move <name|all>: reviewers and admins copy approved stadiums into the Stadium World. */
+    /** /stadium move <name|all>: no longer needed; copies are generated for each game. */
     private void move(Player player, String[] args) {
         if (args.length >= 2 && args[1].equalsIgnoreCase("all")) {
             stadiumWorld.handleMoveAll(player, stadiums.values(), this::save);
@@ -1298,7 +1302,7 @@ final class StadiumManager implements CommandExecutor, TabCompleter, Listener {
                 NamedTextColor.GREEN));
         if (wasMoved) {
             player.sendMessage(Component.text("It was in the Stadium World. Its points are back in the world you built it in; edit your original "
-                    + "build there. When it is accepted again it is copied to the Stadium World again, replacing the old copy.",
+                    + "build there. Games use your build as it is when they start.",
                     NamedTextColor.YELLOW));
         }
         if (wasReviewed) {

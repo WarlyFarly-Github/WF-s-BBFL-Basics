@@ -8,14 +8,13 @@ buildworld:
   # longer exists (so the ball can't be spawned), so worlds that hold a stadium are kept loaded. BuildWorld itself is unchanged.
   keep-stadium-worlds-loaded: true
 
-# The Stadium World: a void world that every stadium (football and minigames) is copied into when it is accepted by a
-# reviewer (/stadium accept) or moved by a reviewer or admin (/stadium move <name|all>). Builders mark what is copied with
-# /stadium stadiumpos1 and /stadium stadiumpos2 (two opposite corners of a box); the stadium's goals, centre, spawns and
-# positions are shifted to the copy. Each stadium gets a place of its own, so they never overlap.
+# The Stadium World: a void world where a fresh copy of a stadium (football and minigames) is generated for each game
+# and deleted when the game ends. Builders mark what is copied with /stadium stadiumpos1 and /stadium stadiumpos2 (two
+# opposite corners of a box); their build stays where it is. Each copy gets a place of its own, so they never overlap.
 stadium-world:
   # The world's name. It is created (as a void world) on first start.
   name: stadium_world
-  # Blocks of empty space kept between newly placed stadiums (rounded up to a multiple of 16).
+  # Blocks of empty space kept between copies (rounded up to a multiple of 16).
   # Always at least 528 (33 chunks); lower values are ignored.
   gap: 528
   # The biggest stadium area: blocks wide and deep, and blocks in total.

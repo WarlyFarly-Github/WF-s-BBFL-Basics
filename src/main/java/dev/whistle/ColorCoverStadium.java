@@ -62,6 +62,18 @@ final class ColorCoverStadium implements WorldStadium {
     }
 
     @Override
+    public ColorCoverStadium copy() {
+        ColorCoverStadium copy = new ColorCoverStadium(name);
+        copy.review.status = review.status;
+        copy.review.owner = review.owner;
+        copy.confirmed = confirmed;
+        copy.bounds.addAll(bounds);
+        copy.redSpawn = redSpawn;
+        copy.blueSpawn = blueSpawn;
+        return copy;
+    }
+
+    @Override
     public void relocate(UnaryOperator<Location> mapper) {
         bounds.replaceAll(mapper);
         if (redSpawn != null) redSpawn = mapper.apply(redSpawn);

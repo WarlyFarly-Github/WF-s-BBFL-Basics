@@ -140,6 +140,26 @@ final class Stadium implements WorldStadium {
 
     /** Moves every location of the stadium through the mapper (used to shift it into the Stadium World and back). */
     @Override
+    public Stadium copy() {
+        Stadium copy = new Stadium(name);
+        copy.owner = owner;
+        copy.builder = builder;
+        copy.editors.putAll(editors);
+        copy.confirmed = confirmed;
+        copy.approval = approval;
+        copy.block = block;
+        copy.bounds.addAll(bounds);
+        copy.stands = stands;
+        copy.center = center;
+        for (Team team : Team.values()) {
+            copy.goals.put(team, goals.get(team).clone());
+            copy.positions.put(team, positions.get(team).clone());
+        }
+        copy.goalHeights.putAll(goalHeights);
+        return copy;
+    }
+
+    @Override
     public void relocate(UnaryOperator<Location> mapper) {
         bounds.replaceAll(mapper);
         if (stands != null) stands = mapper.apply(stands);
